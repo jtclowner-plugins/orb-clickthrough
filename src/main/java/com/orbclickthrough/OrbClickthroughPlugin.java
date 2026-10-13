@@ -2,6 +2,8 @@ package com.orbclickthrough;
 
 import com.google.inject.Provides;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import javax.inject.Inject;
@@ -9,6 +11,8 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.MenuEntry;
+import net.runelite.api.MenuAction;
+import net.runelite.api.events.MenuOpened;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.GameStateChanged;
@@ -202,6 +206,7 @@ public class OrbClickthroughPlugin extends Plugin
 
 	private boolean hotkeyHeld;
 	private boolean toggleActive;
+	private final List<OrbMenuEntry> orbMenuEntries = new ArrayList<>();
 
 	private boolean noClickRegionsSynced;
 	private int noClickRegionsSyncedForMapNoClick0 = NO_ACTIVE_MAP_NOCLICK_0;
@@ -250,6 +255,7 @@ public class OrbClickthroughPlugin extends Plugin
 	protected void shutDown()
 	{
 		running = false;
+		orbMenuEntries.clear();
 		if (hotkeyListener != null)
 		{
 			keyManager.unregisterKeyListener(hotkeyListener);
@@ -403,12 +409,27 @@ public class OrbClickthroughPlugin extends Plugin
 	@Subscribe
 	public void onPostMenuSort(PostMenuSort event)
 	{
+		// The open menu must retain its actions and original widget parameters.
+		if (client.isMenuOpen())
+		{
+			return;
+		}
+		orbMenuEntries.clear();
 		if (!shouldApplyNow())
 		{
 			return;
 		}
 
 		MenuEntry[] entries = client.getMenu().getMenuEntries();
+		for (MenuEntry entry : entries)
+		{
+			if (isBlockedOrbMenuEntry(entry))
+			{
+				// RuneLite reuses MenuEntry instances when the menu array changes.
+				// Snapshot their values before filtering, including plugin callbacks.
+				orbMenuEntries.add(new OrbMenuEntry(entry));
+			}
+		}
 
 		MenuEntry[] filteredEntries = Arrays.stream(entries)
 				.filter(entry -> !isBlockedOrbMenuEntry(entry))
@@ -418,6 +439,27 @@ public class OrbClickthroughPlugin extends Plugin
 		{
 			client.getMenu().setMenuEntries(filteredEntries);
 		}
+	}
+
+	@Subscribe(priority = -100)
+	public void onMenuOpened(MenuOpened event)
+	{
+		if (!running || client.getGameState() != GameState.LOGGED_IN
+				|| !shouldApplyNow() || orbMenuEntries.isEmpty())
+		{
+			return;
+		}
+		// Menu arrays run bottom-to-top. Insert above Cancel, below every world
+		// action. Restoring only here also prevents accidental orb left-clicks
+		// when there are no world actions to take priority over the orb.
+		MenuEntry[] entries = client.getMenu().getMenuEntries();
+		int index = entries.length > 0 && entries[0].getType() == MenuAction.CANCEL ? 1 : 0;
+		for (OrbMenuEntry entry : orbMenuEntries)
+		{
+			entry.restore(client.getMenu().createMenuEntry(index++));
+		}
+		event.setMenuEntries(client.getMenu().getMenuEntries());
+		orbMenuEntries.clear();
 	}
 
 	private void syncState()
