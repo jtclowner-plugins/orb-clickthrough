@@ -57,7 +57,8 @@ public class OrbClickthroughPlugin extends Plugin
 	);
 
 	private static final Set<String> SPECIAL_ATTACK_MENU_OPTIONS = Set.of(
-			"use"
+			"use",
+			"release"
 	);
 
 	private static final Set<String> SPECIAL_ATTACK_MENU_TARGETS = Set.of(
