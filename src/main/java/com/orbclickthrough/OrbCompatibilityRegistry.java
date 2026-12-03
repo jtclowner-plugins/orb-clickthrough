@@ -72,4 +72,17 @@ class OrbCompatibilityRegistry
         return roots;
     }
 
+    OrbTarget forMenu(MenuEntry entry)
+    {
+        MenuAction action = entry.getType();
+        if (action == null || action == MenuAction.CANCEL || action == MenuAction.RUNELITE_PLAYER) return null;
+        // Actor/object menu coordinates can numerically equal a widget ID.
+        // Only widget and plugin actions can claim widget ownership.
+        String name = action.name();
+        if (name.startsWith("WIDGET_TARGET_ON_")) return null;
+        if (action != MenuAction.CC_OP && action != MenuAction.CC_OP_LOW_PRIORITY
+            && !name.startsWith("WIDGET_") && !name.startsWith("RUNELITE")) return null;
+        OrbTarget orb = owning(entry.getWidget());
+        return orb != null ? orb : owning(entry.getParam1());
+    }
 }

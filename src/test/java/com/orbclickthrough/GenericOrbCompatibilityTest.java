@@ -48,6 +48,7 @@ public class GenericOrbCompatibilityTest
     private final OverlayManager manager = mock(OverlayManager.class);
     private final List<Overlay> registered = new ArrayList<>();
     private final OrbCompatibilityRegistry registry = new OrbCompatibilityRegistry(client);
+    private final OrbInputController input = new OrbInputController(registry, plugin, client);
     private final OrbWidgetTransformer widgets = new OrbWidgetTransformer(client);
     private final net.runelite.client.ui.DrawManager drawManager = new net.runelite.client.ui.DrawManager();
     private final OrbOverlayCompatibility adapters = new OrbOverlayCompatibility(manager, new TooltipManager(),
@@ -73,6 +74,7 @@ public class GenericOrbCompatibilityTest
         set(plugin, "config", config);
         set(plugin, "running", true);
         set(plugin, "orbRegistry", registry);
+        set(plugin, "orbInput", input);
         set(plugin, "widgetTransformer", widgets);
         set(plugin, "overlayCompatibility", adapters);
         set(plugin, "interfaceLayouts", mock(InterfaceLayoutsCompatibility.class));
@@ -82,10 +84,51 @@ public class GenericOrbCompatibilityTest
         bus.register(plugin);
         bus.register(ClientTick.class, plugin::onClientTickStart, 100);
         bus.register(BeforeRender.class, plugin::onBeforeRenderStart, 100);
+        bus.register(PostMenuSort.class, plugin::onPostMenuSortStart, Float.POSITIVE_INFINITY);
         prayer = widget(InterfaceID.Orbs.ORB_PRAYER, null);
     }
 
+    @Test
+    public void orbOptionsStayAvailableBelowWalkAttackAndBankWithTheirCallbacks()
+    {
+        MenuEntry cancel = entry(MenuAction.CANCEL, null, 0);
+        MenuEntry walk = entry(MenuAction.WALK, null, 0);
+        MenuEntry attack = entry(MenuAction.NPC_SECOND_OPTION, null, 0);
+        MenuEntry bank = entry(MenuAction.NPC_THIRD_OPTION, null, 0);
+        MenuEntry orb = entry(MenuAction.CC_OP, prayer, InterfaceID.Orbs.ORB_PRAYER);
+        java.util.function.Consumer<MenuEntry> callback = mock(java.util.function.Consumer.class);
+        when(orb.onClick()).thenReturn(callback);
+        AtomicReference<MenuEntry[]> entries = menu(cancel, walk, attack, bank, orb);
+        bus.post(new PostMenuSort());
+        assertArrayEquals(new MenuEntry[]{cancel, orb, walk, attack, bank}, entries.get());
+        assertTrue(orb.isDeprioritized());
+        assertSame(callback, orb.onClick());
+        orb.onClick().accept(orb);
+        verify(callback).accept(orb);
+        assertFalse(walk.isDeprioritized());
+        assertFalse(attack.isDeprioritized());
+        assertFalse(bank.isDeprioritized());
+    }
 
+    @Test
+    public void arbitraryShiftOverlayMenusOverAnOrbLosePriorityWithoutMatchingTheirLabels()
+    {
+        when(prayer.getBounds()).thenReturn(new java.awt.Rectangle(10, 10, 40, 40));
+        when(client.getMouseCanvasPosition()).thenReturn(new net.runelite.api.Point(20, 20));
+        MenuEntry cancel = entry(MenuAction.CANCEL, null, 0);
+        MenuEntry walk = entry(MenuAction.WALK, null, 0);
+        MenuEntry editing = entry(MenuAction.RUNELITE_OVERLAY, null, 0);
+        when(editing.getOption()).thenReturn("A future editor action we have never seen");
+        AtomicReference<MenuEntry[]> entries = menu(cancel, walk, editing);
+        bus.post(new PostMenuSort());
+        assertArrayEquals(new MenuEntry[]{cancel, editing, walk}, entries.get());
+        assertTrue(editing.isDeprioritized());
+        when(client.getMouseCanvasPosition()).thenReturn(new net.runelite.api.Point(90, 90));
+        entries.set(new MenuEntry[]{cancel, walk, editing});
+        bus.post(new PostMenuSort());
+        assertArrayEquals(new MenuEntry[]{cancel, walk, editing}, entries.get());
+        assertFalse(editing.isDeprioritized());
+    }
 
     @Test
     public void automaticCompanionAdaptersPreserveSourcePrioritiesAndTrackTheirLifecycle()
@@ -308,7 +351,74 @@ public class GenericOrbCompatibilityTest
         verify(menu, never()).setMenuEntries(any());
     }
 
+    @Test
+    public void inputAndNewMenuActionsAreProtectedWithoutRecognizingTheOtherPlugin() throws Exception
+    {
+        int childId = (160 << 16) | 501;
+        Widget child = widget(childId, prayer);
+        when(prayer.getChildren()).thenReturn(new Widget[]{child});
+        MenuEntry custom = entry(MenuAction.CC_OP, child, childId);
+        when(custom.getOption()).thenReturn("An action added in a future update");
+        MenuEntry walk = entry(MenuAction.WALK, null, InterfaceID.Orbs.ORB_PRAYER);
+        MenuEntry npc = entry(MenuAction.NPC_SECOND_OPTION, null, InterfaceID.Orbs.ORB_PRAYER);
+        MenuEntry cast = entry(MenuAction.WIDGET_TARGET_ON_NPC, null, InterfaceID.Orbs.ORB_PRAYER);
+        MenuEntry cancel = entry(MenuAction.CANCEL, null, 0);
+        MenuTestSupport.State state = MenuTestSupport.install(client, walk, npc, cast, custom, cancel);
+        Menu menu = state.menu;
+        AtomicReference<MenuEntry[]> entries = state.entries;
+        AtomicBoolean hiddenDuringFilter = new AtomicBoolean();
+        bus.register(new Object()
+        {
+            @Subscribe public void onScriptPostFired(ScriptPostFired event) { prayer.setNoClickThrough(true); }
+            @Subscribe(priority = -30) public void onPostMenuSort(PostMenuSort event)
+            {
+                hiddenDuringFilter.set(prayer.isHidden());
+                menu.setMenuEntries(new MenuEntry[]{custom, cancel});
+            }
+        });
+        bus.post(new ClientTick());
+        assertFalse(prayer.isHidden());
+        bus.post(new ScriptPreFired(100));
+        assertFalse(prayer.isHidden());
+        bus.post(new ScriptPostFired(100));
+        assertFalse(prayer.getNoClickThrough()); // Repair the other plugin's blocker before native traversal.
+        assertFalse(prayer.isHidden()); // Keep normal widget update/animation behaviour.
+        bus.post(new PostMenuSort());
+        assertEquals(List.of(MenuAction.CANCEL, MenuAction.CC_OP, MenuAction.WALK,
+            MenuAction.NPC_SECOND_OPTION, MenuAction.WIDGET_TARGET_ON_NPC),
+            java.util.Arrays.stream(entries.get()).map(MenuEntry::getType).collect(java.util.stream.Collectors.toList()));
+        assertSame(custom, entries.get()[1]);
+        assertTrue(custom.isDeprioritized());
+        assertFalse(hiddenDuringFilter.get());
+        assertFalse(prayer.isHidden());
+        bus.post(new PostClientTick());
+        assertFalse("Normal widget updates must see native visibility between ticks", prayer.isHidden());
+        bus.post(new BeforeRender());
+        assertFalse(prayer.isHidden());
+        assertEquals(204, child.getOpacity());
+        set(plugin, "hotkeyHeld", true);
+        bus.post(new ClientTick());
+        assertFalse(prayer.isHidden());
+        assertEquals(0, child.getOpacity());
+    }
 
+    @Test
+    public void inputTracksReplacementWidgetsAndPreservesAlreadyHiddenOrbs()
+    {
+        input.beginMenu();
+        assertFalse(prayer.isHidden());
+        Widget replacement = widget(InterfaceID.Orbs.ORB_PRAYER, null);
+        input.restore();
+        assertFalse(replacement.isHidden());
+        input.beginMenu();
+        assertFalse(replacement.isHidden());
+        input.restore();
+        replacement.setHidden(true);
+        input.beginMenu();
+        input.restore();
+        assertTrue(replacement.isHidden());
+        assertFalse(prayer.isHidden());
+    }
 
     @Test
     public void restoringClicksKeepsTheBlockerLastRequestedByAnotherPlugin()

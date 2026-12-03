@@ -33,6 +33,9 @@ dependencies {
 	if (project.hasProperty('interfaceLayoutsJar')) {
 		testRuntimeOnly files(project.property('interfaceLayoutsJar'))
 	}
+	if (project.hasProperty('menuProducerJar')) {
+		testRuntimeOnly files(project.property('menuProducerJar'))
+	}
 }
 
 group = 'com.orbclickthrough'

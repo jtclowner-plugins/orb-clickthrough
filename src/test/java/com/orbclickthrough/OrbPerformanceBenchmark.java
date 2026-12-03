@@ -89,11 +89,13 @@ public final class OrbPerformanceBenchmark
         field(plugin, "running", true);
         field(plugin, "widgetTransformer", transformer);
         field(plugin, "orbRegistry", registry);
+        field(plugin, "orbInput", inputController(registry, plugin));
         measure("ClientTick discovery, 44 orb widgets / 500 group widgets", () -> plugin.onClientTick(new ClientTick()));
         measure("Script pre/post pair after warmup", () -> {
             plugin.onScriptPreFired(new ScriptPreFired(100));
             plugin.onScriptPostFired(new ScriptPostFired(100));
         });
+        measureMenuPriority(registry, plugin);
         var constructor = OverlayManager.class.getDeclaredConstructors()[0];
         constructor.setAccessible(true);
         Object[] dependencies = java.util.Arrays.stream(constructor.getParameterTypes()).map(type ->
@@ -159,8 +161,71 @@ public final class OrbPerformanceBenchmark
         measure(label, operation, 1000);
     }
 
+    private OrbInputController inputController(OrbCompatibilityRegistry registry, OrbClickthroughPlugin plugin) throws Exception
+    {
+        try
+        {
+            return OrbInputController.class.getDeclaredConstructor(OrbCompatibilityRegistry.class, OrbClickthroughPlugin.class,
+                Client.class).newInstance(registry, plugin, client);
+        }
+        catch (NoSuchMethodException olderBuild)
+        {
+            return OrbInputController.class.getDeclaredConstructor(OrbCompatibilityRegistry.class, OrbClickthroughPlugin.class)
+                .newInstance(registry, plugin);
+        }
+    }
 
+    private void measureMenuPriority(OrbCompatibilityRegistry registry, OrbClickthroughPlugin plugin) throws Exception
+    {
+        try { OrbInputController.class.getDeclaredMethod("beginMenu"); }
+        catch (NoSuchMethodException olderBuild) { return; }
+        OrbInputController input = inputController(registry, plugin);
+        List<MenuEntry> entries = new ArrayList<>();
+        entries.add(menuEntry(MenuAction.CANCEL, 0, null));
+        for (int i = 0; i < 30; i++) entries.add(menuEntry(MenuAction.NPC_THIRD_OPTION, i, null));
+        entries.add(menuEntry(MenuAction.CC_OP, OrbTarget.PRAYER.widgets[0], widgets.get(OrbTarget.PRAYER.widgets[0]).widget));
+        for (int i = 0; i < 20; i++) entries.add(menuEntry(MenuAction.RUNELITE_OVERLAY, i, null));
+        benchmarkEntries = entries.toArray(new MenuEntry[0]);
+        benchmarkMenu = proxy(Menu.class, (method, args) -> {
+            if (method.equals("getMenuEntries")) return benchmarkEntries;
+            if (method.equals("setMenuEntries")) benchmarkEntries = (MenuEntry[]) args[0];
+            return null;
+        });
+        measure("Menu priority, 30 scene + 21 orb/edit actions", () -> { input.beginMenu(); input.finishMenu(); });
+        input.restore();
+        try { OrbInputController.class.getDeclaredMethod("entryAddedStart", MenuEntryAdded.class); }
+        catch (NoSuchMethodException olderBuild) { benchmarkMenu = null; return; }
+        MenuEntry[] nativeEntries = entries.toArray(new MenuEntry[0]);
+        MenuEntry orbSource = nativeEntries[31];
+        MenuEntry widgetless = menuEntry(MenuAction.RUNELITE_HIGH_PRIORITY, 0, null);
+        measure("Orb event + widgetless plugin option + menu priority", () -> {
+            input.restore();
+            benchmarkEntries = nativeEntries;
+            MenuEntryAdded event = new MenuEntryAdded(orbSource);
+            input.entryAddedStart(event);
+            benchmarkEntries = java.util.Arrays.copyOf(nativeEntries, nativeEntries.length + 1);
+            benchmarkEntries[nativeEntries.length] = widgetless;
+            input.entryAddedEnd(event);
+            input.beginMenu(); input.finishMenu();
+        });
+        input.clear();
+        benchmarkMenu = null;
+    }
 
+    private MenuEntry menuEntry(MenuAction action, int id, Widget widget)
+    {
+        Map<String, Object> values = new HashMap<>();
+        values.put("Type", action); values.put("Identifier", id); values.put("Param1", id);
+        values.put("Widget", widget); values.put("Option", "Benchmark option " + id);
+        MenuEntry[] self = new MenuEntry[1];
+        self[0] = proxy(MenuEntry.class, (method, args) -> {
+            if (method.startsWith("set")) { values.put(method.substring(3), args[0]); return self[0]; }
+            if (method.startsWith("get")) return values.get(method.substring(3));
+            if (method.startsWith("is")) return values.get(method.substring(2));
+            return null;
+        });
+        return self[0];
+    }
 
     private static void measure(String label, Runnable operation, int iterations)
     {

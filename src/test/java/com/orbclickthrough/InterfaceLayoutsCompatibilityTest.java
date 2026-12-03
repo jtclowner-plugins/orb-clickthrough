@@ -52,6 +52,7 @@ public class InterfaceLayoutsCompatibilityTest
         new InterfaceLayoutsCompatibility(client, configs, overlays, plugin, renderer);
     private final EventBus bus = new EventBus();
     private final OrbCompatibilityRegistry registry = new OrbCompatibilityRegistry(client);
+    private final OrbInputController input = new OrbInputController(registry, plugin, client);
     private final TooltipManager tooltips = new TooltipManager();
     private OrbOverlayCompatibility adapters;
 
@@ -76,6 +77,7 @@ public class InterfaceLayoutsCompatibilityTest
         set(plugin, "widgetTransformer", new OrbWidgetTransformer(client));
         set(plugin, "interfaceLayouts", compatibility);
         set(plugin, "orbRegistry", registry);
+        set(plugin, "orbInput", input);
         set(plugin, "compassAppearance", mock(CompassAppearance.class));
         adapters = new OrbOverlayCompatibility(overlays, tooltips, plugin, renderer, registry);
         set(adapters, "interfaceLayouts", compatibility);
@@ -83,6 +85,7 @@ public class InterfaceLayoutsCompatibilityTest
         bus.register(plugin);
         bus.register(ClientTick.class, plugin::onClientTickStart, 100);
         bus.register(BeforeRender.class, plugin::onBeforeRenderStart, 100);
+        bus.register(PostMenuSort.class, plugin::onPostMenuSortStart, Float.POSITIVE_INFINITY);
     }
 
     @Test
@@ -259,6 +262,31 @@ public class InterfaceLayoutsCompatibilityTest
             raw(adapterFor(actual)).getRGB(105, 75));
     }
 
+    @Test
+    public void nativeMenuAssemblyBeforeClientTickKeepsTheUnderlyingWalkAction() throws Exception
+    {
+        Widget parent = widget(InterfaceID.Orbs.ORB_PRAYER, null, 100, 70, 57, 34);
+        Widget backing = widget(InterfaceID.Orbs.PRAYER_BACKING, parent, 0, 0, 57, 34);
+        Widget button = widget(InterfaceID.Orbs.PRAYERBUTTON, parent, 0, 0, 57, 34);
+        Widget indicator = widget(InterfaceID.Orbs.PRAYER_INDICATOR, parent, 27, 4, 26, 26);
+        when(backing.getType()).thenReturn(WidgetType.GRAPHIC);
+        when(indicator.getType()).thenReturn(WidgetType.GRAPHIC);
+        when(parent.getStaticChildren()).thenReturn(new Widget[]{backing, button, indicator});
+        Overlay actual = liveOrbs(sprites());
+        bus.post(new ClientTick());
+        bus.post(new net.runelite.api.events.PostClientTick());
+        bus.post(new BeforeRender());
+        raw(adapterFor(actual));
+        // The next native interface traversal builds its menu before ClientTick.
+        boolean blocked = !parent.isHidden() && parent.getNoClickThrough();
+        MenuEntry walk = mock(MenuEntry.class);
+        when(walk.getType()).thenReturn(MenuAction.WALK);
+        MenuTestSupport.State menu = MenuTestSupport.install(client, blocked ? new MenuEntry[0] : new MenuEntry[]{walk});
+        bus.post(new ClientTick());
+        bus.post(new PostMenuSort());
+        assertEquals("Walk must survive both native traversal and plugin menu filters", 1, menu.entries.get().length);
+        assertEquals(MenuAction.WALK, menu.entries.get()[0].getType());
+    }
 
     private Overlay liveOrbs(Object sprites) throws Exception
     {
@@ -369,6 +397,48 @@ public class InterfaceLayoutsCompatibilityTest
             }
     }
 
+    @Test
+    public void installedCompassRimsFadeAndTheirInputVisibilityIsRestored() throws Exception
+    {
+        Class<?> type = installed(InterfaceLayoutsCompatibility.OVERLAY);
+        Map<String, Object> values = new HashMap<>();
+        values.put("hideOrbTabs", true);
+        values.put("hideMinimap", true);
+        Object layoutConfig = mock(Class.forName("com.interfacelayout.InterfaceLayoutConfig"), call ->
+            values.containsKey(call.getMethod().getName()) ? values.get(call.getMethod().getName())
+                : CALLS_REAL_METHODS.answer(call));
+        Overlay actual = (Overlay) type.getConstructor().newInstance();
+        set(actual, "client", client);
+        set(actual, "config", layoutConfig);
+        set(actual, "sprites", sprites());
+        set(actual, "manager", mock(Class.forName("com.interfacelayout.layout.orbs.OrbController")));
+        set(actual, "thread", mock(ClientThread.class));
+        Widget compass = widget(InterfaceID.ToplevelPreEoc.MAP_MINIMAP_GRAPHIC6, null, 170, 50, 35, 35);
+        when(compass.getContentType()).thenReturn(1339);
+        when(config.manageCompassOrb()).thenReturn(true);
+        type.getMethod("start").invoke(actual);
+        registered.add(actual);
+        Overlay frames = (Overlay) type.getMethod("frames").invoke(actual);
+        for (Object rim : layoutConfig.getClass().getMethod("orbRim").getReturnType().getEnumConstants())
+        {
+            values.put("orbRim", rim);
+            type.getMethod("onBeforeRender", BeforeRender.class).invoke(actual, new BeforeRender());
+            BufferedImage reference = raw(frames);
+            BufferedImage output = new BufferedImage(300, 200, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D graphics = output.createGraphics();
+            compatibility.renderFrames(frames, graphics);
+            graphics.dispose();
+            for (int y = 0; y < 200; y++)
+                for (int x = 0; x < 300; x++)
+                    assertEquals(rim + " alpha at " + x + "," + y,
+                        Math.round((reference.getRGB(x, y) >>> 24) * .2f), output.getRGB(x, y) >>> 24);
+        }
+        compatibility.sync();
+        input.beginMenu();
+        assertFalse(compass.isHidden());
+        input.restore();
+        assertFalse(compass.isHidden());
+    }
 
     @Test
     public void fallbackTimersAlreadyUsingWidgetTransparencyAreNotFadedTwice()
@@ -436,6 +506,77 @@ public class InterfaceLayoutsCompatibilityTest
             }
     }
 
+    @Test
+    public void installedShieldArtworkAndClicksFollowSpecialOrbWithoutLosingDragging() throws Exception
+    {
+        Class<?> type = installed(InterfaceLayoutsCompatibility.SHIELD);
+        Overlay shield = (Overlay) type.getConstructor().newInstance();
+        Object layoutConfig = mock(Class.forName("com.interfacelayout.InterfaceLayoutConfig"), call ->
+            call.getMethod().getName().equals("showShieldSpecialOrb") ? true : CALLS_REAL_METHODS.answer(call));
+        set(shield, "client", client);
+        set(shield, "clientThread", mock(ClientThread.class));
+        set(shield, "config", layoutConfig);
+        set(shield, "sprites", sprites());
+        set(shield, "tooltips", tooltips);
+        net.runelite.api.ItemContainer equipment = mock(net.runelite.api.ItemContainer.class);
+        net.runelite.api.ItemComposition definition = mock(net.runelite.api.ItemComposition.class);
+        net.runelite.api.EnumComposition costs = mock(net.runelite.api.EnumComposition.class);
+        when(client.getItemContainer(net.runelite.api.InventoryID.EQUIPMENT)).thenReturn(equipment);
+        when(equipment.getItem(5)).thenReturn(new net.runelite.api.Item(34719, 1));
+        when(client.getItemDefinition(34719)).thenReturn(definition);
+        when(definition.getIntValue(2731)).thenReturn(1);
+        when(client.getEnum(906)).thenReturn(costs);
+        when(costs.getIntValue(34719)).thenReturn(10);
+        widget(InterfaceID.Orbs.ORB_SPECENERGY, null, 200, 100, 57, 34);
+        Widget button = widget(InterfaceID.Orbs.SPECBUTTON, null, 200, 100, 57, 34);
+        when(button.getOnOpListener()).thenReturn(new Object[]{2793});
+        when(button.getActions()).thenReturn(new String[]{"Use", "Use Offhand"});
+        Widget icon = widget(InterfaceID.Orbs.SPECENERGY_ICON, null, 227, 104, 26, 26);
+        when(icon.getSpriteId()).thenReturn(1610);
+        widget(InterfaceID.Orbs.SPECENERGY_BACKING, null, 200, 100, 57, 34);
+        when(client.getVarbitValue(16438)).thenReturn(13);
+        when(config.manageSpecialAttackOrb()).thenReturn(true);
+        when(client.getMouseCanvasPosition()).thenReturn(new Point(10, 10));
+        shield.setPreferredLocation(new java.awt.Point());
+        type.getMethod("start").invoke(shield);
+        registered.add(shield);
+        registered.add((Overlay) installed(InterfaceLayoutsCompatibility.OVERLAY).getConstructor().newInstance());
+        compatibility.sync();
+        adapters.sync();
+        Overlay adapter = registered.stream().filter(o -> o instanceof OrbOverlayCompatibility.Adapter
+            && o.getName().equals(shield.getName())).findFirst().orElseThrow(AssertionError::new);
+        assertTrue(adapter.isMovable());
+        assertTrue(adapter.isSnappable());
+        for (int percent : new int[]{0, 50, 80, 100})
+        {
+            when(config.clickThroughTransparency()).thenReturn(percent);
+            BufferedImage output = raw(adapter);
+            assertEquals(Math.round(255 * (1 - percent / 100f)), output.getRGB(10, 10) >>> 24);
+        }
+        adapter.setPreferredLocation(new java.awt.Point(40, 50));
+        raw(adapter);
+        assertEquals(adapter.getPreferredLocation(), shield.getPreferredLocation());
+        shield.setPreferredLocation(new java.awt.Point(80, 90));
+        raw(adapter);
+        assertEquals(shield.getPreferredLocation(), adapter.getPreferredLocation());
+        type.getMethod("anchorMobility", boolean.class, boolean.class).invoke(shield, false, false);
+        raw(adapter);
+        assertFalse(adapter.isMovable());
+        assertFalse(adapter.isSnappable());
+        MenuEntry walk = mock(MenuEntry.class);
+        when(walk.getType()).thenReturn(MenuAction.WALK);
+        MenuTestSupport.State menuState = MenuTestSupport.install(client, walk);
+        Menu menu = menuState.menu;
+        bus.post(new ClientTick());
+        bus.register(shield);
+        bus.post(new PostMenuSort());
+        assertTrue(java.util.Arrays.stream(menuState.entries.get()).anyMatch(entry -> entry.getType() == MenuAction.WALK));
+        assertTrue("The projected shield action must remain available", java.util.Arrays.stream(menuState.entries.get())
+            .anyMatch(entry -> entry.getType() == MenuAction.CC_OP && entry.getParam1() == InterfaceID.Orbs.SPECBUTTON));
+        input.restore();
+        adapters.stop();
+        assertEquals(net.runelite.client.ui.overlay.OverlayLayer.ABOVE_WIDGETS, shield.getLayer());
+    }
 
     private Class<?> installed(String name) throws Exception
     {
@@ -474,6 +615,109 @@ public class InterfaceLayoutsCompatibilityTest
         return image;
     }
 
+    @Test
+    public void installedReleaseFadesSnapshotsAndPreservesSceneMenusAcrossScripts() throws Exception
+    {
+        Class<?> type;
+        try { type = Class.forName(InterfaceLayoutsCompatibility.OVERLAY); }
+        catch (ClassNotFoundException unavailable)
+        {
+            Assume.assumeNoException("Supply -PinterfaceLayoutsJar to run the installed-release integration check", unavailable);
+            return;
+        }
+        Overlay actual = (Overlay) type.getConstructor().newInstance();
+        AtomicBoolean circular = new AtomicBoolean();
+        Object layoutConfig = mock(Class.forName("com.interfacelayout.InterfaceLayoutConfig"), call ->
+            call.getMethod().getName().equals("hideOrbTabs") ? circular.get() : CALLS_REAL_METHODS.answer(call));
+        Object sprites = mock(Class.forName("com.interfacelayout.layout.menu.MenuButtonSprites"), call -> {
+            if (call.getMethod().getName().startsWith("get") && call.getArguments().length == 1
+                && call.getArgument(0) instanceof Widget)
+            {
+                BufferedImage image = new BufferedImage(57, 34, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D graphics = image.createGraphics();
+                graphics.setColor(Color.BLUE);
+                graphics.fillRect(0, 0, 57, 34);
+                graphics.dispose();
+                return image;
+            }
+            return RETURNS_DEFAULTS.answer(call);
+        });
+        set(actual, "client", client);
+        set(actual, "config", layoutConfig);
+        set(actual, "sprites", sprites);
+        set(actual, "manager", mock(Class.forName("com.interfacelayout.layout.orbs.OrbController")));
+        set(actual, "thread", mock(ClientThread.class));
+        Widget prayer = widget(InterfaceID.Orbs.ORB_PRAYER, null, 100, 70, 57, 34);
+        Widget backing = widget(InterfaceID.Orbs.PRAYER_BACKING, prayer, 0, 0, 57, 34);
+        Widget button = widget(InterfaceID.Orbs.PRAYERBUTTON, prayer, 0, 0, 57, 34);
+        Widget indicator = widget(InterfaceID.Orbs.PRAYER_INDICATOR, prayer, 27, 4, 26, 26);
+        Widget icon = widget(InterfaceID.Orbs.PRAYER_ICON, prayer, 27, 4, 26, 26);
+        Widget number = widget(InterfaceID.Orbs.PRAYER_TEXT, prayer, 0, 0, 25, 34);
+        when(backing.getType()).thenReturn(WidgetType.GRAPHIC);
+        when(icon.getType()).thenReturn(WidgetType.GRAPHIC);
+        when(indicator.getType()).thenReturn(WidgetType.GRAPHIC);
+        when(number.getType()).thenReturn(WidgetType.TEXT);
+        when(number.getText()).thenReturn("52");
+        when(prayer.getStaticChildren()).thenReturn(new Widget[]{backing, button, indicator, icon, number});
+        registered.add(actual);
+        type.getMethod("start").invoke(actual);
+        bus.register(actual);
+
+        MenuEntry walk = mock(MenuEntry.class);
+        when(walk.getType()).thenReturn(MenuAction.WALK);
+        when(walk.getOption()).thenReturn("Walk here");
+        when(walk.getTarget()).thenReturn("");
+        MenuTestSupport.State menuState = MenuTestSupport.install(client, walk);
+        Menu menu = menuState.menu;
+        // Establish that this fixture reproduces the upstream scene-menu conflict.
+        type.getMethod("onBeforeRender", BeforeRender.class).invoke(actual, new BeforeRender());
+        type.getMethod("onPostMenuSort", PostMenuSort.class).invoke(actual, new PostMenuSort());
+        verify(menu).setMenuEntries(new MenuEntry[0]);
+        menuState.entries.set(new MenuEntry[]{walk});
+        clearInvocations(menu);
+        for (int frame = 0; frame < 6; frame++)
+        {
+            circular.set(frame >= 3);
+            bus.post(new ClientTick());
+            assertFalse("Widget updates must retain normal visibility", prayer.isHidden());
+            assertFalse("Native click blocker must be cleared before traversal", prayer.getNoClickThrough());
+            bus.post(new ScriptPreFired(1000));
+            assertFalse("Game scripts must see native visibility", prayer.isHidden());
+            bus.post(new ScriptPreFired(2000));
+            bus.post(new ScriptPostFired(2000));
+            assertFalse("Keep native visibility through nested scripts", prayer.isHidden());
+            bus.post(new ScriptPostFired(1000));
+            assertFalse(prayer.isHidden());
+            bus.post(new PostMenuSort());
+            assertEquals(1, menuState.entries.get().length);
+            assertEquals(MenuAction.WALK, menuState.entries.get()[0].getType());
+            bus.post(new BeforeRender());
+            assertFalse(prayer.isHidden());
+            Overlay adapter = registered.stream().filter(o -> o instanceof OrbOverlayCompatibility.Adapter)
+                .findFirst().orElseThrow(AssertionError::new);
+            BufferedImage output = new BufferedImage(300, 200, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D graphics = output.createGraphics();
+            adapter.render(graphics);
+            graphics.dispose();
+            assertEquals("Copied artwork must fade exactly once", 51, output.getRGB(140, 85) >>> 24);
+        }
+        when(config.clickThroughTransparency()).thenReturn(100);
+        bus.post(new ClientTick());
+        bus.post(new BeforeRender());
+        assertEquals(0, render(actual).getRGB(140, 85) >>> 24);
+        set(plugin, "hotkeyHeld", true);
+        bus.post(new ClientTick());
+        assertFalse("Hotkey must restore input visibility", prayer.isHidden());
+        bus.post(new BeforeRender());
+        assertEquals(255, render(actual).getRGB(140, 85) >>> 24);
+        set(plugin, "hotkeyHeld", false);
+        bus.post(new ClientTick());
+        registered.remove(actual);
+        compatibility.sync();
+        assertFalse("Native click-through must continue after Interface Layouts stops", prayer.getNoClickThrough());
+        input.restore();
+        assertFalse(prayer.isHidden());
+    }
 
     private BufferedImage render(Overlay overlay)
     {
