@@ -65,6 +65,31 @@ public class OrbAppearanceTest
     }
 
     @Test
+    public void interleavedPluginOpacityChangesArePreservedAndNewCompassChildrenStayExcluded()
+    {
+        Widget root = mock(Widget.class), first = visual(0), added = visual(0);
+        when(root.getChildren()).thenReturn(new Widget[]{first});
+        transformer.allowClickThroughTree(root);
+        transformer.applyTransparency(50);
+        first.setOpacity(90);
+        transformer.applyTransparency(50);
+        assertEquals(173, first.getOpacity());
+        transformer.restoreTransparency();
+        assertEquals(90, first.getOpacity());
+        transformer.applyTransparency(50);
+        first.setOpacity(77);
+        transformer.restoreTransparency();
+        assertEquals(77, first.getOpacity());
+        transformer.excludeTransparencyTree(root);
+        when(root.getChildren()).thenReturn(new Widget[]{first, added});
+        transformer.allowClickThroughTree(root);
+        transformer.excludeTransparencyTree(root);
+        transformer.applyTransparency(50);
+        assertEquals(0, added.getOpacity());
+        assertEquals(77, first.getOpacity());
+    }
+
+    @Test
     public void nextFrameUsesUpdatedGameOpacityAndZeroDisablesFading()
     {
         Widget widget = visual(0);
@@ -98,6 +123,7 @@ public class OrbAppearanceTest
                 when(mockedTransformer.isMouseOverManagedOrb()).thenReturn(true);
                 OrbClickthroughPlugin plugin = new OrbClickthroughPlugin();
                 set(plugin, "client", client);
+                set(plugin, "orbRegistry", new OrbCompatibilityRegistry(client));
                 set(plugin, "config", config);
                 set(plugin, "widgetTransformer", mockedTransformer);
                 set(plugin, "hotkeyHeld", mode == OrbClickthroughActivationMode.HOLD_TO_RESTORE_CLICKS ? !active : active);
@@ -105,6 +131,7 @@ public class OrbAppearanceTest
                 plugin.onBeforeRender(new BeforeRender());
                 verify(mockedTransformer, times(active ? 1 : 0)).applyTransparency(65);
                 verify(mockedTransformer, times(active ? 1 : 0)).suppressHoverEffects();
+                plugin.onClientTickStart(new ClientTick());
                 plugin.onClientTick(new ClientTick());
                 verify(mockedTransformer).restoreTransparency();
                 verify(mockedTransformer).restoreHoverEffects();
@@ -176,6 +203,7 @@ public class OrbAppearanceTest
         when(config.manageLogoutOrb()).thenReturn(true);
         OrbClickthroughPlugin plugin = new OrbClickthroughPlugin();
         set(plugin, "client", client);
+        set(plugin, "orbRegistry", new OrbCompatibilityRegistry(client));
         set(plugin, "config", config);
         set(plugin, "widgetTransformer", transformer);
         java.lang.reflect.Method apply = OrbClickthroughPlugin.class.getDeclaredMethod("applyConfiguredOrbChanges");

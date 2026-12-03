@@ -78,6 +78,45 @@ public class CompassAppearanceTest
     }
 
     @Test
+    public void findsRelocatedCompassRendererAndWaitsForItsActualParentLayer()
+    {
+        Client client = mock(Client.class);
+        OrbClickthroughPlugin plugin = mock(OrbClickthroughPlugin.class);
+        OverlayManager manager = mock(OverlayManager.class);
+        List<Overlay> overlays = new ArrayList<>();
+        when(manager.add(any())).thenAnswer(call -> overlays.add(call.getArgument(0)));
+        BufferProvider buffer = mock(BufferProvider.class);
+        int[] pixels = new int[100 * 100];
+        when(buffer.getPixels()).thenReturn(pixels);
+        when(buffer.getWidth()).thenReturn(100);
+        when(buffer.getHeight()).thenReturn(100);
+        when(client.getBufferProvider()).thenReturn(buffer);
+        when(client.isResized()).thenReturn(true);
+        when(plugin.nativeOrbOpacity("compass")).thenReturn(.2f);
+        Widget old = mock(Widget.class), parent = mock(Widget.class), display = mock(Widget.class);
+        when(client.getWidget(InterfaceID.ToplevelPreEoc.MAP_MINIMAP_GRAPHIC6)).thenReturn(old);
+        when(old.getContentType()).thenReturn(0);
+        when(old.getOpacity()).thenReturn(255);
+        when(parent.getId()).thenReturn(123 << 16);
+        when(display.getIndex()).thenReturn(2);
+        when(display.getParent()).thenReturn(parent);
+        when(display.getContentType()).thenReturn(1339);
+        when(display.getBounds()).thenReturn(new Rectangle(30, 30, 35, 35));
+        when(parent.getDynamicChildren()).thenReturn(new Widget[]{display});
+        when(client.getWidgetRoots()).thenReturn(new Widget[]{parent});
+        CompassAppearance appearance = new CompassAppearance(client, plugin, manager);
+        Arrays.fill(pixels, 0xff224466);
+        appearance.beginFrame();
+        overlays.get(0).render(null);
+        Overlay fade = overlays.get(overlays.size() - 1);
+        assertEquals(List.of(parent.getId()), fade.getDrawHooks());
+        pixels[47 * 100 + 47] = 0xffcc8844;
+        fade.render(null);
+        assertEquals(CompassAppearance.blend(0xffcc8844, 0xff224466, .2f), pixels[47 * 100 + 47]);
+        appearance.stop();
+    }
+
+    @Test
     public void premultipliedGpuFadeChangesColourAndAlphaTogether()
     {
         assertEquals(0x80604020, CompassAppearance.blend(0xffc08040, 0, .5f));

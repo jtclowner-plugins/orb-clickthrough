@@ -4,6 +4,9 @@ import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.geom.Ellipse2D;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.BufferProvider;
@@ -81,10 +84,21 @@ class CompassAppearance
         applied = false;
         region = null;
         if (plugin.nativeOrbOpacity("compass") == 1f) return;
-        Widget compass = visible(InterfaceID.ToplevelPreEoc.MAP_MINIMAP_GRAPHIC6,
-            InterfaceID.ToplevelOsrsStretch.MAP_MINIMAP_GRAPHIC6,
-            InterfaceID.Toplevel.MAPCONTAINER_GRAPHIC3);
-        if (compass == null || compass.getContentType() != 1339) return;
+        Widget compass = renderedCompass();
+        if (compass == null) return;
+        // Interface Layouts can move the native compass renderer into a dynamic
+        // sibling under a shared ancestor. Fade after that actual drawing layer.
+        java.util.List<Integer> hooks = compass.getIndex() >= 0 && compass.getParent() != null
+            ? java.util.List.of(compass.getParent().getId())
+            : java.util.List.of(InterfaceID.ToplevelPreEoc.MAP_MINIMAP,
+                InterfaceID.ToplevelOsrsStretch.MAP_MINIMAP, InterfaceID.Toplevel.MAPCONTAINER);
+        if (!fade.getDrawHooks().equals(hooks))
+        {
+            fade.getDrawHooks().clear();
+            fade.getDrawHooks().addAll(hooks);
+            manager.remove(fade);
+            manager.add(fade);
+        }
         Rectangle bounds = new Rectangle(compass.getBounds());
         bounds.grow(4, 4); // The shared frame's outline/shadow extends beyond the needle's mask.
         circle = new Ellipse2D.Double(bounds.x, bounds.y, bounds.width, bounds.height);
@@ -100,12 +114,39 @@ class CompassAppearance
         }
     }
 
-    private Widget visible(int... ids)
+    private Widget renderedCompass()
     {
-        for (int id : ids)
+        Set<Widget> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        java.util.List<Widget> sources = new java.util.ArrayList<>();
+        for (int id : new int[]{InterfaceID.ToplevelPreEoc.MAP_MINIMAP_GRAPHIC6,
+            InterfaceID.ToplevelOsrsStretch.MAP_MINIMAP_GRAPHIC6, InterfaceID.Toplevel.MAPCONTAINER_GRAPHIC5,
+            InterfaceID.Toplevel.MAPCONTAINER_GRAPHIC3})
         {
             Widget widget = client.getWidget(id);
-            if (widget != null && !widget.isHidden()) return widget;
+            if (widget != null && !widget.isHidden() && widget.getContentType() == 1339) return widget;
+            if (widget != null && !widget.isHidden()) sources.add(widget);
+        }
+        for (Widget source : sources)
+            for (Widget parent = source.getParent(); parent != null && !visited.contains(parent); parent = parent.getParent())
+            {
+                Widget compass = findCompass(new Widget[]{parent}, visited);
+                if (compass != null) return compass;
+            }
+        return findCompass(client.getWidgetRoots(), visited);
+    }
+
+    private Widget findCompass(Widget[] widgets, Set<Widget> visited)
+    {
+        if (widgets == null) return null;
+        for (Widget widget : widgets)
+        {
+            if (widget == null || !visited.add(widget) || widget.isHidden()) continue;
+            if (widget.getContentType() == 1339) return widget;
+            for (Widget[] children : new Widget[][]{widget.getStaticChildren(), widget.getDynamicChildren(), widget.getNestedChildren()})
+            {
+                Widget compass = findCompass(children, visited);
+                if (compass != null) return compass;
+            }
         }
         return null;
     }

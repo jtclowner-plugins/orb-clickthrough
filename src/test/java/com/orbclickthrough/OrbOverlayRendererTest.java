@@ -13,6 +13,37 @@ import static org.mockito.Mockito.*;
 public class OrbOverlayRendererTest
 {
     @Test
+    public void fadingCompassRegionPreservesAdjacentMinimapArtworkAndCallerTransform()
+    {
+        Client client = mock(Client.class);
+        when(client.getCanvasWidth()).thenReturn(120);
+        when(client.getCanvasHeight()).thenReturn(80);
+        OrbOverlayRenderer renderer = new OrbOverlayRenderer(client);
+        Overlay drawing = new Overlay()
+        {
+            @Override public Dimension render(Graphics2D graphics)
+            {
+                graphics.setComposite(java.awt.AlphaComposite.SrcOver);
+                graphics.setColor(Color.BLUE);
+                graphics.fillRect(0, 0, 80, 40);
+                return null;
+            }
+        };
+        BufferedImage output = new BufferedImage(120, 80, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = output.createGraphics();
+        graphics.translate(10, 10);
+        graphics.scale(1.25, 1.25);
+        graphics.clipRect(0, 0, 70, 40);
+        java.awt.geom.AffineTransform transform = graphics.getTransform();
+        renderer.renderRegion(drawing, graphics, new java.awt.Rectangle(0, 0, 20, 40), .2f);
+        assertEquals(transform, graphics.getTransform());
+        assertEquals(51, output.getRGB(15, 20) >>> 24);
+        assertEquals(255, output.getRGB(45, 20) >>> 24);
+        assertEquals(0, output.getRGB(110, 20) >>> 24);
+        graphics.dispose();
+    }
+
+    @Test
     public void childContextsTextImagesAndShapesFadeWithoutLeavingPixelsFromPreviousOverlay()
     {
         Client client = mock(Client.class);

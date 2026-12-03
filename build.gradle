@@ -28,6 +28,11 @@ dependencies {
 	testImplementation 'org.mockito:mockito-core:4.11.0'
 	testImplementation group: 'net.runelite', name:'client', version: runeLiteVersion
 	testImplementation group: 'net.runelite', name:'jshell', version: runeLiteVersion
+
+	// Optional integration checks against an installed Interface Layouts release.
+	if (project.hasProperty('interfaceLayoutsJar')) {
+		testRuntimeOnly files(project.property('interfaceLayoutsJar'))
+	}
 }
 
 group = 'com.orbclickthrough'
@@ -43,6 +48,18 @@ tasks.register('run', JavaExec) {
 
 	jvmArgs "-ea"
 	args "--developer-mode", "--debug"
+}
+
+tasks.register('benchmark', JavaExec) {
+	classpath = sourceSets.test.runtimeClasspath
+	if (project.hasProperty('benchmarkPluginJar')) {
+		classpath = files(project.property('benchmarkPluginJar')) + sourceSets.test.runtimeClasspath
+	}
+	mainClass = 'com.orbclickthrough.OrbPerformanceBenchmark'
+	jvmArgs '-Djava.awt.headless=true', '-Xms256m', '-Xmx512m'
+	if (project.hasProperty('benchmarkRecording')) {
+		jvmArgs "-XX:StartFlightRecording=settings=profile,filename=${project.property('benchmarkRecording')},dumponexit=true"
+	}
 }
 
 tasks.register('shadowJar', Jar) {

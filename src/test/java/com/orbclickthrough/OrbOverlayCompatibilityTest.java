@@ -62,7 +62,7 @@ public class OrbOverlayCompatibilityTest
         when(manager.anyMatch(any())).thenAnswer(i -> registered.stream().anyMatch(i.getArgument(0)));
         when(manager.add(any())).thenAnswer(i -> registered.add(i.getArgument(0)));
         when(manager.remove(any())).thenAnswer(i -> registered.remove((Object) i.getArgument(0)));
-        compatibility = new OrbOverlayCompatibility(manager, tooltips, provider, new OrbOverlayRenderer(client));
+        compatibility = new OrbOverlayCompatibility(manager, tooltips, provider, new OrbOverlayRenderer(client), new OrbCompatibilityRegistry(client));
     }
 
     @Test
@@ -97,6 +97,144 @@ public class OrbOverlayCompatibilityTest
     }
 
     @Test
+    public void installedSelfManagedSoulreaperLayerDoesNotFightTheAdapterEveryFrame() throws Exception
+    {
+        Class<?> sourceType;
+        try { sourceType = Class.forName(InterfaceLayoutsCompatibility.SOULREAPER); }
+        catch (ClassNotFoundException unavailable) { org.junit.Assume.assumeNoException(unavailable); return; }
+        Constructor<?> managerConstructor = net.runelite.client.ui.overlay.OverlayManager.class.getDeclaredConstructors()[0];
+        managerConstructor.setAccessible(true);
+        Object[] dependencies = java.util.Arrays.stream(managerConstructor.getParameterTypes()).map(type -> mock(type)).toArray();
+        net.runelite.client.ui.overlay.OverlayManager real = spy(
+            (net.runelite.client.ui.overlay.OverlayManager) managerConstructor.newInstance(dependencies));
+        Overlay owner = (Overlay) Class.forName(InterfaceLayoutsCompatibility.OVERLAY).getConstructor().newInstance();
+        Overlay source = (Overlay) sourceType.getConstructor().newInstance();
+        Overlay extra = construct("com.soulreaperaxeqol.SoulreaperAxeQoLExtraOrbOverlay", client,
+            stub("com.soulreaperaxeqol.SoulreaperAxeQoLPlugin", Map.of()),
+            defaults("com.soulreaperaxeqol.SoulreaperAxeQoLConfig", Map.of("alwaysOnTop", true)), mock(ConfigManager.class));
+        field(source, "client", client);
+        field(source, "overlays", real);
+        field(source, "configs", otherConfigs);
+        field(source, "config", defaults("com.interfacelayout.InterfaceLayoutConfig", Map.of()));
+        field(source, "imageOwner", extra);
+        field(source, "specialIcon", new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB));
+        field(source, "axeIcon", new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB));
+        real.add(owner);
+        real.add(extra);
+        real.add(source);
+        InterfaceLayoutsCompatibility layouts = new InterfaceLayoutsCompatibility(client, otherConfigs, real,
+            provider, new OrbOverlayRenderer(client));
+        OrbOverlayCompatibility bridge = new OrbOverlayCompatibility(real, tooltips, provider,
+            new OrbOverlayRenderer(client), new OrbCompatibilityRegistry(client));
+        field(bridge, "interfaceLayouts", layouts);
+        java.lang.reflect.Method refresh = sourceType.getDeclaredMethod("refresh", boolean.class);
+        refresh.setAccessible(true);
+        layouts.sync();
+        refresh.invoke(source, true);
+        bridge.sync();
+        clearInvocations(real);
+        for (int frame = 0; frame < 120; frame++)
+        {
+            refresh.invoke(source, true); // The unmodified helper restores its own drawing layer.
+            bridge.sync();
+        }
+        verify(real, never()).add(any());
+        verify(real, never()).remove(any());
+        assertEquals(net.runelite.client.ui.overlay.OverlayLayer.ABOVE_WIDGETS, source.getLayer());
+        assertFalse(real.anyMatch(overlay -> overlay == source));
+        assertTrue(real.anyMatch(overlay -> overlay instanceof OrbOverlayCompatibility.Adapter
+            && overlay.getName().equals(source.getName())));
+        extra.getClass().getMethod("updateLayer", boolean.class).invoke(extra, false);
+        refresh.invoke(source, true);
+        bridge.sync();
+        assertEquals(net.runelite.client.ui.overlay.OverlayLayer.UNDER_WIDGETS, source.getLayer());
+        clearInvocations(real);
+        for (int frame = 0; frame < 120; frame++)
+        {
+            refresh.invoke(source, true);
+            bridge.sync();
+        }
+        verify(real, never()).add(any());
+        verify(real, never()).remove(any());
+        bridge.stop();
+        assertTrue("Disabling click-through returns rendering to Interface Layouts", real.anyMatch(overlay -> overlay == source));
+        bridge.sync();
+        real.remove(owner);
+        refresh.invoke(source, false);
+        layouts.sync();
+        bridge.sync();
+        assertFalse("Never revive an overlay after its owner stops", real.anyMatch(overlay -> overlay == source));
+        assertFalse(real.anyMatch(overlay -> overlay instanceof OrbOverlayCompatibility.Adapter
+            && overlay.getName().equals(source.getName())));
+        bridge.stop();
+    }
+
+    @Test
+    public void interfaceLayoutsEditingDoesNotRecreateTimerAdaptersEveryFrame() throws Exception
+    {
+        InterfaceLayoutsCompatibility layouts = new InterfaceLayoutsCompatibility(client, otherConfigs,
+            manager, provider, new OrbOverlayRenderer(client));
+        field(layouts, "present", true);
+        field(layouts, "nativeTimers", true);
+        when(otherConfigs.getConfiguration("interfacelayout", "editInterface")).thenReturn("true");
+        field(compatibility, "interfaceLayouts", layouts);
+        overlay("net.runelite.client.plugins.prayer.PrayerDoseOverlay", client, tooltips,
+            stub("net.runelite.client.plugins.prayer.PrayerPlugin", Map.of()),
+            defaults("net.runelite.client.plugins.prayer.PrayerConfig", Map.of()));
+        Overlay adapter = registered.get(1);
+        clearInvocations(manager);
+        for (int frame = 0; frame < 120; frame++)
+        {
+            // A registered Interface Layouts renderer can leave native timers alone,
+            // for example while its editor is active or on an older release.
+            compatibility.releaseInterfaceLayoutsSources();
+            compatibility.sync();
+            assertSame(adapter, registered.get(1));
+        }
+        verify(manager, never()).add(any());
+        verify(manager, never()).remove(any());
+    }
+
+    @Test
+    public void interfaceLayoutsCanAcquireAndReleasePreviouslyAdaptedTimerSources() throws Exception
+    {
+        Class<?> type;
+        try { type = Class.forName("com.interfacelayout.layout.orbs.NativeOrbTimerCompatibility"); }
+        catch (ClassNotFoundException unavailable)
+        {
+            org.junit.Assume.assumeNoException(unavailable);
+            return;
+        }
+        overlay("net.runelite.client.plugins.prayer.PrayerDoseOverlay", client, tooltips,
+            stub("net.runelite.client.plugins.prayer.PrayerPlugin", Map.of()),
+            defaults("net.runelite.client.plugins.prayer.PrayerConfig", Map.of("showPrayerStatistics", true)));
+        Overlay original = registered.get(0);
+        InterfaceLayoutsCompatibility layouts = mock(InterfaceLayoutsCompatibility.class);
+        field(compatibility, "interfaceLayouts", layouts);
+        when(layouts.capturesSource(original.getClass().getName())).thenReturn(true);
+        compatibility.releaseInterfaceLayoutsSources();
+        assertEquals(List.of(original), registered);
+        assertTrue(original.getLayer() != net.runelite.client.ui.overlay.OverlayLayer.MANUAL);
+        Constructor<?> constructor = type.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        Object owner = constructor.newInstance();
+        field(owner, "client", client);
+        field(owner, "overlays", manager);
+        field(owner, "config", defaults("com.interfacelayout.InterfaceLayoutConfig", Map.of()));
+        java.lang.reflect.Method refresh = type.getDeclaredMethod("refresh", boolean.class);
+        refresh.setAccessible(true);
+        refresh.invoke(owner, true);
+        assertEquals(net.runelite.client.ui.overlay.OverlayLayer.MANUAL, original.getLayer());
+        compatibility.sync();
+        assertEquals("Only Interface Layouts should render the acquired source", List.of(original), registered);
+        refresh.invoke(owner, false);
+        when(layouts.capturesSource(original.getClass().getName())).thenReturn(false);
+        compatibility.sync();
+        assertEquals(2, registered.size());
+        assertTrue(registered.get(1) instanceof OrbOverlayCompatibility.Adapter);
+    }
+
+    @Test
     public void unknownOverlaysAndMouseTooltipsRemainUnwrapped() throws Exception
     {
         Overlay unknown = new Overlay()
@@ -112,7 +250,7 @@ public class OrbOverlayCompatibilityTest
     }
 
     @Test
-    public void supportedOverlayGainingDrawHooksRestoresOriginal() throws Exception
+    public void supportedOverlayGainingOrbHooksKeepsSupportAndUnrelatedHooksReleaseIt() throws Exception
     {
         Overlay adapter = overlay("net.runelite.client.plugins.poison.PoisonOverlay",
             stub("net.runelite.client.plugins.poison.PoisonPlugin", Map.of()), client, tooltips);
@@ -120,12 +258,14 @@ public class OrbOverlayCompatibilityTest
         net.runelite.client.ui.overlay.OverlayLayer layer = adapter.getLayer();
         original.getDrawHooks().add(InterfaceID.Orbs.ORB_HEALTH);
         compatibility.sync();
+        assertEquals(2, registered.size());
+        assertTrue(original.getDrawHooks().isEmpty());
+        assertEquals(List.of(InterfaceID.Orbs.ORB_HEALTH), registered.get(1).getDrawHooks());
+        original.getDrawHooks().add(123456);
+        compatibility.sync();
         assertEquals(List.of(original), registered);
         assertEquals(layer, original.getLayer());
-        original.getDrawHooks().clear();
-        compatibility.sync();
-        assertEquals(2, registered.size());
-        assertEquals(net.runelite.client.ui.overlay.OverlayLayer.MANUAL, original.getLayer());
+        assertEquals(List.of(123456), original.getDrawHooks());
     }
 
     @Test
@@ -284,7 +424,8 @@ public class OrbOverlayCompatibilityTest
         };
         producer.setLayer(net.runelite.client.ui.overlay.OverlayLayer.ABOVE_WIDGETS);
         registered.add(producer);
-        OrbOverlayCompatibility.Adapter adapter = compatibility.new Adapter(producer, "prayer", false);
+        OrbOverlayCompatibility.Adapter adapter = compatibility.new Adapter(producer,
+            new OrbOverlayCompatibility.Binding("prayer", false, false), false);
         producer.setLayer(net.runelite.client.ui.overlay.OverlayLayer.MANUAL);
         for (String text : List.of("Attack Goblin", "Talk-to Banker", "Take Coins", "Open Door", "Time Remaining: arbitrary unrelated tooltip"))
         {
@@ -326,7 +467,7 @@ public class OrbOverlayCompatibilityTest
         when(client.getRealSkillLevel(net.runelite.api.Skill.PRAYER)).thenReturn(99);
         when(client.getBoostedSkillLevel(net.runelite.api.Skill.PRAYER)).thenReturn(10);
         real.add(original);
-        OrbOverlayCompatibility integration = new OrbOverlayCompatibility(real, tooltips, provider, new OrbOverlayRenderer(client));
+        OrbOverlayCompatibility integration = new OrbOverlayCompatibility(real, tooltips, provider, new OrbOverlayRenderer(client), new OrbCompatibilityRegistry(client));
         integration.sync();
         java.lang.reflect.Method getLayer = real.getClass().getDeclaredMethod("getLayer", net.runelite.client.ui.overlay.OverlayLayer.class);
         getLayer.setAccessible(true);

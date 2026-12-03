@@ -4,31 +4,38 @@ import com.google.inject.Provides;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
+import net.runelite.api.MenuEntry;
+import net.runelite.client.util.Text;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
-import net.runelite.api.MenuEntry;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.PostMenuSort;
+import net.runelite.api.events.PostClientTick;
+import net.runelite.api.events.ScriptPreFired;
+import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.WidgetLoaded;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.events.OverlayMenuClicked;
+import net.runelite.client.ui.DrawManager;
 import net.runelite.client.input.KeyManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.util.HotkeyListener;
-import net.runelite.client.util.Text;
 
 @Slf4j
 @PluginDescriptor(
 		name = "Orb Clickthrough",
+		configName = "orbclickthroughplugin",
 		description = "Makes selected minimap orb buttons click-through with a configurable hotkey.",
 		tags = {"orbs", "orb", "minimap", "clickthrough", "hotkey"}
 )
@@ -193,8 +200,23 @@ public class OrbClickthroughPlugin extends Plugin
 	@Inject
 	private OrbOverlayCompatibility overlayCompatibility;
 
+	@Inject
+	private InterfaceLayoutsCompatibility interfaceLayouts;
+
+	@Inject
+	private OrbCompatibilityRegistry orbRegistry;
+
+	@Inject
+	private EventBus eventBus;
+	private EventBus.Subscriber beforeTick;
+	private EventBus.Subscriber beforeRender;
+	@Inject
+	private DrawManager drawManager;
+	private Runnable afterFrame;
+
 	private HotkeyListener hotkeyListener;
-	private boolean running;
+	private volatile boolean running;
+	private volatile long lifecycleGeneration;
 
 	@Inject
 	private CompassAppearance compassAppearance;
@@ -205,11 +227,22 @@ public class OrbClickthroughPlugin extends Plugin
 	private boolean noClickRegionsSynced;
 	private int noClickRegionsSyncedForMapNoClick0 = NO_ACTIVE_MAP_NOCLICK_0;
 	private boolean orbWidgetsApplied;
+	private int scriptDepth;
 
 	@Override
 	protected void startUp()
 	{
+		final long startedGeneration = ++lifecycleGeneration;
 		running = true;
+		hotkeyHeld = false;
+		toggleActive = false;
+		scriptDepth = 0;
+		beforeTick = eventBus.register(ClientTick.class, this::onClientTickStart, 100);
+		beforeRender = eventBus.register(BeforeRender.class, this::onBeforeRenderStart, 100);
+		afterFrame = () -> clientThread.invoke(() -> {
+			if (running && lifecycleGeneration == startedGeneration) onAfterFrame();
+		});
+		drawManager.registerEveryFrameListener(afterFrame);
 		log.debug("Orb Clickthrough started");
 
 		hotkeyListener = new HotkeyListener(() -> config.hotkey())
@@ -217,6 +250,7 @@ public class OrbClickthroughPlugin extends Plugin
 			@Override
 			public void hotkeyPressed()
 			{
+				if (!running || lifecycleGeneration != startedGeneration) return;
 				if (config.activationMode() == OrbClickthroughActivationMode.TOGGLE_CLICK_THROUGH)
 				{
 					toggleActive = !toggleActive;
@@ -232,6 +266,7 @@ public class OrbClickthroughPlugin extends Plugin
 			@Override
 			public void hotkeyReleased()
 			{
+				if (!running || lifecycleGeneration != startedGeneration) return;
 				if (config.activationMode() != OrbClickthroughActivationMode.TOGGLE_CLICK_THROUGH)
 				{
 					hotkeyHeld = false;
@@ -242,13 +277,23 @@ public class OrbClickthroughPlugin extends Plugin
 
 		keyManager.registerKeyListener(hotkeyListener);
 		markNoClickRegionsDirty();
-		clientThread.invokeLater(this::syncState);
+		clientThread.invokeLater(() -> {
+			if (!running || lifecycleGeneration != startedGeneration) return;
+			syncState();
+		});
 	}
 
 	@Override
 	protected void shutDown()
 	{
+		final long stoppedGeneration = ++lifecycleGeneration;
 		running = false;
+		eventBus.unregister(beforeTick);
+		eventBus.unregister(beforeRender);
+		if (afterFrame != null) drawManager.unregisterEveryFrameListener(afterFrame);
+		beforeTick = null;
+		beforeRender = null;
+		afterFrame = null;
 		if (hotkeyListener != null)
 		{
 			keyManager.unregisterKeyListener(hotkeyListener);
@@ -257,6 +302,8 @@ public class OrbClickthroughPlugin extends Plugin
 
 		clientThread.invokeLater(() ->
 		{
+			if (running || lifecycleGeneration != stoppedGeneration) return;
+			scriptDepth = 0;
 			compassAppearance.stop();
 			overlayCompatibility.stop();
 			widgetTransformer.restoreEverythingChangedByUs();
@@ -274,6 +321,7 @@ public class OrbClickthroughPlugin extends Plugin
 	{
 		if (event.getGameState() != GameState.LOGGED_IN)
 		{
+			scriptDepth = 0;
 			widgetTransformer.restoreEverythingChangedByUs();
 			hotkeyHeld = false;
 			toggleActive = false;
@@ -331,16 +379,72 @@ public class OrbClickthroughPlugin extends Plugin
 		});
 	}
 
-	@Subscribe
-	public void onClientTick(ClientTick event)
+	// Register the early phases separately: @Subscribe requires one method named on<Event>.
+	void onClientTickStart(ClientTick event)
 	{
+		if (running)
+		{
+			interfaceLayouts.sync();
+		}
 		// Remove the previous frame's tint before game scripts update orb visuals.
 		widgetTransformer.restoreTransparency();
 		widgetTransformer.restoreHoverEffects();
+	}
+
+	@Subscribe(priority = -100)
+	public void onClientTick(ClientTick event)
+	{
 		// This is deliberately cheap and idempotent. It also repairs widget state
 		// if another plugin or a client update recreates or resets an orb child.
 		syncState();
 		syncExtraNoClickRegionState();
+	}
+
+	@Subscribe(priority = -1000)
+	public void onPostClientTick(PostClientTick event)
+	{
+		if (!running) return;
+        repairState();
+	}
+
+	@Subscribe(priority = 100)
+	public void onOverlayMenuClicked(OverlayMenuClicked event)
+	{
+		if (running) overlayCompatibility.forwardMenu(event, eventBus);
+	}
+
+	@Subscribe(priority = 100)
+	public void onScriptPreFired(ScriptPreFired event)
+	{
+		if (!running) return;
+		scriptDepth++;
+		widgetTransformer.restoreTransparency();
+		widgetTransformer.restoreHoverEffects();
+	}
+
+	@Subscribe(priority = -100)
+	public void onScriptPostFired(ScriptPostFired event)
+	{
+		if (!running) return;
+		scriptDepth = Math.max(0, scriptDepth - 1);
+		if (scriptDepth == 0)
+		{
+            repairState();
+		}
+	}
+
+	void onBeforeRenderStart(BeforeRender event)
+	{
+		if (!running) return;
+		scriptDepth = 0;
+		// Render frames can outnumber client ticks. Never let another renderer
+		// cache the opacity or hidden state applied for the preceding frame.
+		widgetTransformer.restoreTransparency();
+		widgetTransformer.restoreHoverEffects();
+		interfaceLayouts.sync();
+		// Let Interface Layouts acquire the original companion overlays before it
+		// captures their art. Our final adapters then fade its composed result once.
+		if (interfaceLayouts.isPresent()) overlayCompatibility.releaseInterfaceLayoutsSources();
 	}
 
 	@Subscribe(priority = -100)
@@ -348,6 +452,7 @@ public class OrbClickthroughPlugin extends Plugin
 	{
 		if (running)
 		{
+			syncState();
 			overlayCompatibility.sync();
 			compassAppearance.beginFrame();
 		}
@@ -361,10 +466,27 @@ public class OrbClickthroughPlugin extends Plugin
 		}
 	}
 
+	void onAfterFrame()
+	{
+		if (!running) return;
+		widgetTransformer.restoreTransparency();
+		widgetTransformer.restoreHoverEffects();
+		// Native menu assembly is before ClientTick. These properties must already
+		// be click-through when the next interface traversal begins.
+        repairState();
+	}
+
+
+
+
 	boolean suppressPluginTooltip(String orb)
 	{
-		return running && client.getGameState() == GameState.LOGGED_IN && shouldApplyNow()
-				&& managesOrb(orb) && config.suppressOrbTooltips();
+		return isOrbClickThrough(orb) && config.suppressOrbTooltips();
+	}
+
+	boolean isOrbClickThrough(String orb)
+	{
+		return running && client.getGameState() == GameState.LOGGED_IN && shouldApplyNow() && managesOrb(orb);
 	}
 
 	float pluginOverlayOpacity(String orb)
@@ -382,21 +504,8 @@ public class OrbClickthroughPlugin extends Plugin
 
 	private boolean managesOrb(String orb)
 	{
-		switch (orb)
-		{
-			case "health": return config.manageHealthOrb();
-			case "prayer": return config.managePrayerOrb();
-			case "run": return config.manageRunOrb();
-			case "special": return config.manageSpecialAttackOrb();
-			case "worldMap": return config.manageWorldMapOrb();
-			case "xp": return config.manageXpOrb();
-			case "activity": return config.manageActivityOrb();
-			case "wiki": return config.manageWikiOrb();
-			case "store": return config.manageStoreOrb();
-			case "compass": return config.manageCompassOrb();
-			case "logout": return config.manageLogoutOrb();
-			default: return false;
-		}
+		OrbTarget target = OrbTarget.named(orb);
+		return target != null && target.managed(config);
 	}
 
 	@Subscribe
@@ -419,9 +528,22 @@ public class OrbClickthroughPlugin extends Plugin
 		}
 	}
 
+
 	private void syncState()
+    {
+        applyState(true);
+    }
+
+    private void repairState()
+    {
+        // A tick can run hundreds of scripts. Repair tracked widgets and live
+        // dynamic children here; discover static/nested trees at tick/frame boundaries.
+        applyState(false);
+    }
+
+    private void applyState(boolean discoverWidgets)
 	{
-		if (client.getGameState() != GameState.LOGGED_IN)
+		if (!running || client.getGameState() != GameState.LOGGED_IN)
 		{
 			return;
 		}
@@ -434,13 +556,17 @@ public class OrbClickthroughPlugin extends Plugin
 
 		if (shouldApply)
 		{
-			applyConfiguredOrbChanges();
+            if (discoverWidgets || !orbWidgetsApplied) applyConfiguredOrbChanges();
+            else widgetTransformer.repairClickThrough();
 			orbWidgetsApplied = true;
 		}
-		else if (orbWidgetsApplied)
+		else
 		{
-			widgetTransformer.restoreOrbWidgetsChangedByUs();
-			orbWidgetsApplied = false;
+			if (orbWidgetsApplied)
+			{
+				widgetTransformer.restoreOrbWidgetsChangedByUs();
+				orbWidgetsApplied = false;
+			}
 		}
 	}
 
@@ -488,100 +614,14 @@ public class OrbClickthroughPlugin extends Plugin
 	private void applyConfiguredOrbChanges()
 	{
 		if (config.manageWorldMapOrb() && config.suppressOrbTooltips())
-		{
 			widgetTransformer.hideWidget(WORLDMAP_TOOLTIP);
-		}
-
-		if (config.manageHealthOrb())
-		{
-			widgetTransformer.allowClickThroughTree(HEALTH_CONTAINER);
-			widgetTransformer.allowClickThrough(HEALTH_BACKING);
-		}
-
-		if (config.managePrayerOrb())
-		{
-			widgetTransformer.allowClickThroughTree(PRAYER_CONTAINER);
-			widgetTransformer.allowClickThrough(PRAYER_BACKING);
-		}
-
-		if (config.manageRunOrb())
-		{
-			widgetTransformer.allowClickThroughTree(RUN_CONTAINER);
-			widgetTransformer.allowClickThrough(RUNENERGY_BACKING);
-		}
-
-		if (config.manageSpecialAttackOrb())
-		{
-			widgetTransformer.allowClickThroughTree(SPEC_CONTAINER);
-			widgetTransformer.allowClickThrough(SPECENERGY_BACKING);
-		}
-
-		if (config.manageWorldMapOrb())
-		{
-			widgetTransformer.allowClickThroughTree(WORLDMAP_BACKING);
-			widgetTransformer.allowClickThrough(WORLDMAP);
-		}
-
-		if (config.manageXpOrb())
-		{
-			widgetTransformer.allowClickThroughTree(XP_DROPS);
-		}
-
-		if (config.manageActivityOrb())
-		{
-			widgetTransformer.allowClickThroughTree(ACTIVITY_BACKING);
-			widgetTransformer.allowClickThrough(ACTIVITY_BUTTON);
-			widgetTransformer.allowClickThrough(InterfaceID.Orbs.CR_INDICATOR);
-			widgetTransformer.allowClickThrough(InterfaceID.Orbs.CR_ICON);
-		}
-
-		if (config.manageWikiOrb())
-		{
-			widgetTransformer.allowClickThroughTree(WIKI_ICON);
-
-			Widget wikiContainer = client.getWidget(WIKI_CONTAINER);
-
-			if (wikiContainer != null)
-			{
-				widgetTransformer.allowClickThroughTree(WIKI_CONTAINER);
-
-				// The Wiki plugin adds its replacement orb as a dynamic child of WIKI_CONTAINER.
-				Widget[] dynamicChildren = wikiContainer.getDynamicChildren();
-
-				if (dynamicChildren != null)
+		for (OrbTarget orb : OrbTarget.values())
+			if (orb.managed(config))
+				for (Widget root : orbRegistry.roots(orb))
 				{
-					for (Widget child : dynamicChildren)
-					{
-						if (child == null)
-						{
-							continue;
-						}
-
-						widgetTransformer.allowClickThrough(child);
-					}
+					widgetTransformer.allowClickThroughTree(root);
+					if (orb == OrbTarget.COMPASS) widgetTransformer.excludeTransparencyTree(root);
 				}
-			}
-		}
-
-		if (config.manageStoreOrb())
-		{
-			widgetTransformer.allowClickThroughTree(STORE_CONTAINER);
-			widgetTransformer.allowClickThrough(STORE_BACKING);
-		}
-
-		if (config.manageCompassOrb())
-		{
-			Widget compassClick = getActiveCompassClickWidget();
-			widgetTransformer.allowClickThroughTree(compassClick);
-			// Native post-compositing fades this complete area once, including the frame.
-			widgetTransformer.excludeTransparencyTree(compassClick);
-		}
-
-		if (config.manageLogoutOrb())
-		{
-			widgetTransformer.allowClickThroughTree(LOGOUT_STONE);
-			widgetTransformer.allowClickThroughTree(LOGOUT_ICON);
-		}
 	}
 
 	private void syncNoClickRegions()
@@ -685,28 +725,6 @@ public class OrbClickthroughPlugin extends Plugin
 		}
 
 		return classicExists ? CLASSIC_MAP_NOCLICK_0 : NO_ACTIVE_MAP_NOCLICK_0;
-	}
-
-	private Widget getActiveCompassClickWidget()
-	{
-		if (!client.isResized())
-		{
-			return client.getWidget(FIXED_COMPASS_CLICK);
-		}
-		int activeMapNoClick0 = getActiveMapNoClick0WidgetId();
-
-		if (activeMapNoClick0 == MODERN_MAP_NOCLICK_0)
-		{
-			return client.getWidget(MODERN_COMPASS_CLICK);
-		}
-
-		if (activeMapNoClick0 == CLASSIC_MAP_NOCLICK_0)
-		{
-			return client.getWidget(CLASSIC_COMPASS_CLICK);
-		}
-
-		Widget modernCompassClick = client.getWidget(MODERN_COMPASS_CLICK);
-		return modernCompassClick != null ? modernCompassClick : client.getWidget(CLASSIC_COMPASS_CLICK);
 	}
 
 	private boolean isWidgetVisible(int widgetId)

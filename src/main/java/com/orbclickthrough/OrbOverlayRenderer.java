@@ -4,7 +4,9 @@ import java.awt.AlphaComposite;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
+import java.awt.Shape;
 import java.awt.geom.AffineTransform;
+import java.awt.geom.Area;
 import java.awt.image.BufferedImage;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -43,6 +45,16 @@ class OrbOverlayRenderer
         {
             return overlay.render(graphics);
         }
+        return renderCaptured(overlay, graphics, opacity, null);
+    }
+
+    Dimension renderRegion(Overlay overlay, Graphics2D graphics, Shape region, float opacity)
+    {
+        return renderCaptured(overlay, graphics, opacity, region);
+    }
+
+    private Dimension renderCaptured(Overlay overlay, Graphics2D graphics, float opacity, Shape region)
+    {
         // An overlay can draw beyond its reported bounds or return null after drawing.
         // Capture the canvas rather than guessing another plugin's offsets or text layout.
         AffineTransform transform = graphics.getTransform();
@@ -89,7 +101,33 @@ class OrbOverlayRenderer
         {
             offscreen.dispose();
             dirty = drawing.bounds;
-            if (dirty != null) composite(graphics, dirty, opacity);
+            if (dirty != null)
+            {
+                if (region == null) composite(graphics, dirty, opacity);
+                else
+                {
+                    Graphics2D outside = (Graphics2D) graphics.create();
+                    Graphics2D inside = (Graphics2D) graphics.create();
+                    try
+                    {
+                        Area clip = new Area(transform.createInverse().createTransformedShape(device));
+                        clip.subtract(new Area(region));
+                        outside.clip(clip);
+                        inside.clip(region);
+                        composite(outside, dirty, 1f);
+                        composite(inside, dirty, opacity);
+                    }
+                    catch (java.awt.geom.NoninvertibleTransformException ignored)
+                    {
+                        // A collapsed transform has no visible output.
+                    }
+                    finally
+                    {
+                        outside.dispose();
+                        inside.dispose();
+                    }
+                }
+            }
         }
         return size;
     }

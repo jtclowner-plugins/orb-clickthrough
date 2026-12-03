@@ -1,10 +1,12 @@
 package com.orbclickthrough;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.inject.Inject;
@@ -47,6 +49,7 @@ public class OrbWidgetTransformer
 
     private final Set<Widget> hiddenByUs = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Widget> noClickThroughChangedByUs = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final List<Widget> clickThroughWidgets = new ArrayList<>();
     private final Set<Widget> transparencyExcluded = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Widget> targetVerbChangedByUs = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Widget> actionsChangedByUs = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -56,6 +59,7 @@ public class OrbWidgetTransformer
     private final Map<Widget, String> originalTargetVerb = new IdentityHashMap<>();
     private final Map<Widget, String[]> originalActions = new IdentityHashMap<>();
     private final Map<Widget, Integer> originalOpacity = new IdentityHashMap<>();
+    private final Map<Widget, Integer> appliedOpacity = new IdentityHashMap<>();
     private final Map<Widget, Boolean> transparencyVisibility = new IdentityHashMap<>();
     private final Map<Widget, Integer> hoverSprites = new IdentityHashMap<>();
     private final Map<Widget, Boolean> hoverTooltipVisibility = new IdentityHashMap<>();
@@ -94,7 +98,7 @@ public class OrbWidgetTransformer
      * Targeting the whole orb subtree makes this resilient to Jagex inserting a
      * new visual or blocking layer beneath an existing, stable orb container.
      * Calling this repeatedly is safe: allowClickThrough(Widget) records the
-     * original value only once for each widget instance.
+     * observed baseline for each widget instance, including resets by other plugins.
      */
     public void allowClickThroughTree(int widgetId)
     {
@@ -108,10 +112,17 @@ public class OrbWidgetTransformer
 
     public void excludeTransparencyTree(Widget root)
     {
-        if (root == null || !transparencyExcluded.add(root)) return;
-        for (Widget[] children : new Widget[][]{root.getStaticChildren(), root.getDynamicChildren(), root.getNestedChildren()})
+        excludeTransparencyTree(root, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private void excludeTransparencyTree(Widget root, Set<Widget> visited)
+    {
+        if (root == null || !visited.add(root)) return;
+        transparencyExcluded.add(root);
+        Widget[] dynamic = root.getDynamicChildren();
+        for (Widget[] children : new Widget[][]{root.getStaticChildren(), dynamic == null ? root.getChildren() : dynamic, root.getNestedChildren()})
             if (children != null)
-                for (Widget child : children) excludeTransparencyTree(child);
+                for (Widget child : children) excludeTransparencyTree(child, visited);
     }
 
     private void allowClickThroughTree(Widget root, Set<Widget> visited)
@@ -124,7 +135,8 @@ public class OrbWidgetTransformer
         allowClickThrough(root);
 
         allowClickThroughChildren(root.getStaticChildren(), visited);
-        allowClickThroughChildren(root.getDynamicChildren(), visited);
+        Widget[] dynamic = root.getDynamicChildren();
+        allowClickThroughChildren(dynamic == null ? root.getChildren() : dynamic, visited);
         allowClickThroughChildren(root.getNestedChildren(), visited);
     }
 
@@ -138,6 +150,27 @@ public class OrbWidgetTransformer
         for (Widget descendant : descendants)
         {
             allowClickThroughTree(descendant, visited);
+        }
+    }
+
+    /** Repairs known widgets between scripts without rebuilding static/nested child arrays. */
+    void repairClickThrough()
+    {
+        // getChildren() is the live sparse dynamic array. New script-created children
+        // join the indexed work list, including their descendants, without a tree scan.
+        for (int i = 0; i < clickThroughWidgets.size(); i++)
+        {
+            Widget widget = clickThroughWidgets.get(i);
+            allowClickThrough(widget);
+            Widget[] children = widget.getChildren();
+            if (children == null) continue;
+            boolean excluded = transparencyExcluded.contains(widget);
+            for (Widget child : children)
+            {
+                if (child == null) continue;
+                allowClickThrough(child);
+                if (excluded) transparencyExcluded.add(child);
+            }
         }
     }
 
@@ -159,8 +192,13 @@ public class OrbWidgetTransformer
             {
                 continue;
             }
+            Integer previous = appliedOpacity.get(widget);
+            if (previous != null && widget.getOpacity() != previous)
+                originalOpacity.put(widget, widget.getOpacity());
             int original = originalOpacity.computeIfAbsent(widget, Widget::getOpacity);
-            widget.setOpacity(original + Math.round((255 - original) * clampedPercent / 100f));
+            int opacity = original + Math.round((255 - original) * clampedPercent / 100f);
+            widget.setOpacity(opacity);
+            appliedOpacity.put(widget, opacity);
             // Native sprite alpha is 256 - opacity: opacity 255 still draws at 1/256.
             // Hide visual widgets for an exact 100%, and restore before scripts run again.
             if (clampedPercent == 100)
@@ -173,8 +211,11 @@ public class OrbWidgetTransformer
 
     public void restoreTransparency()
     {
-        originalOpacity.forEach(Widget::setOpacity);
+        originalOpacity.forEach((widget, opacity) -> {
+            if (java.util.Objects.equals(appliedOpacity.get(widget), widget.getOpacity())) widget.setOpacity(opacity);
+        });
         originalOpacity.clear();
+        appliedOpacity.clear();
         transparencyVisibility.forEach(Widget::setHidden);
         transparencyVisibility.clear();
     }
@@ -262,13 +303,13 @@ public class OrbWidgetTransformer
             return;
         }
 
-        if (!noClickThroughChangedByUs.contains(widget))
+        if (!noClickThroughChangedByUs.contains(widget) || widget.getNoClickThrough())
         {
             originalNoClickThrough.put(widget, widget.getNoClickThrough());
         }
 
-        widget.setNoClickThrough(false);
-        noClickThroughChangedByUs.add(widget);
+        if (widget.getNoClickThrough()) widget.setNoClickThrough(false);
+        if (noClickThroughChangedByUs.add(widget)) clickThroughWidgets.add(widget);
     }
 
     public void clearTargetVerb(int widgetId)
@@ -722,13 +763,14 @@ public class OrbWidgetTransformer
         {
             Boolean originalValue = originalNoClickThrough.remove(widget);
 
-            if (widget != null && originalValue != null)
+            if (widget != null && originalValue != null && !widget.getNoClickThrough())
             {
                 widget.setNoClickThrough(originalValue);
             }
 
             noClickThroughChangedByUs.remove(widget);
         }
+        clickThroughWidgets.clear();
     }
 
     private void restoreWidgetBounds()
