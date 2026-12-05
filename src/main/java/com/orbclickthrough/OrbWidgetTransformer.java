@@ -50,6 +50,8 @@ public class OrbWidgetTransformer
     private final Set<Widget> hiddenByUs = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Widget> noClickThroughChangedByUs = Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<Widget> clickThroughWidgets = new ArrayList<>();
+    private final Set<Widget> discoveredWidgets = Collections.newSetFromMap(new IdentityHashMap<>());
+    private boolean discovering;
     private final Set<Widget> transparencyExcluded = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Widget> targetVerbChangedByUs = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Widget> actionsChangedByUs = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -108,6 +110,24 @@ public class OrbWidgetTransformer
     public void allowClickThroughTree(Widget widget)
     {
         allowClickThroughTree(widget, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    void beginDiscovery()
+    {
+        discoveredWidgets.clear();
+        transparencyExcluded.clear();
+        discovering = true;
+    }
+
+    void endDiscovery()
+    {
+        discovering = false;
+        clickThroughWidgets.removeIf(widget -> {
+            if (discoveredWidgets.contains(widget)) return false;
+            releaseClickThroughWidget(widget);
+            return true;
+        });
+        discoveredWidgets.clear();
     }
 
     public void excludeTransparencyTree(Widget root)
@@ -302,6 +322,8 @@ public class OrbWidgetTransformer
         {
             return;
         }
+
+        if (discovering) discoveredWidgets.add(widget);
 
         if (!noClickThroughChangedByUs.contains(widget) || widget.getNoClickThrough())
         {
@@ -759,18 +781,26 @@ public class OrbWidgetTransformer
 
     private void restoreClickThroughWidgets()
     {
-        for (Widget widget : new HashSet<>(noClickThroughChangedByUs))
-        {
-            Boolean originalValue = originalNoClickThrough.remove(widget);
-
-            if (widget != null && originalValue != null && !widget.getNoClickThrough())
-            {
-                widget.setNoClickThrough(originalValue);
-            }
-
-            noClickThroughChangedByUs.remove(widget);
-        }
+        for (Widget widget : clickThroughWidgets) releaseClickThroughWidget(widget);
         clickThroughWidgets.clear();
+        discoveredWidgets.clear();
+        discovering = false;
+    }
+
+    private void releaseClickThroughWidget(Widget widget)
+    {
+        Boolean originalValue = originalNoClickThrough.remove(widget);
+        if (originalValue != null && !widget.getNoClickThrough()) widget.setNoClickThrough(originalValue);
+        noClickThroughChangedByUs.remove(widget);
+        transparencyExcluded.remove(widget);
+        Integer opacity = originalOpacity.remove(widget), applied = appliedOpacity.remove(widget);
+        if (opacity != null && applied != null && widget.getOpacity() == applied) widget.setOpacity(opacity);
+        Boolean hidden = transparencyVisibility.remove(widget);
+        if (hidden != null) widget.setHidden(hidden);
+        Integer sprite = hoverSprites.remove(widget);
+        if (sprite != null) widget.setSpriteId(sprite);
+        hidden = hoverTooltipVisibility.remove(widget);
+        if (hidden != null) widget.setHidden(hidden);
     }
 
     private void restoreWidgetBounds()

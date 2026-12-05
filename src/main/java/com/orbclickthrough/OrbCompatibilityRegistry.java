@@ -72,6 +72,20 @@ class OrbCompatibilityRegistry
         return roots;
     }
 
+    boolean isMouseOver(OrbTarget orb)
+    {
+        net.runelite.api.Point mouse = client.getMouseCanvasPosition();
+        if (mouse == null) return false;
+        for (int id : orb.widgets)
+        {
+            Widget widget = client.getWidget(id);
+            if (widget == null || widget.isHidden()) continue;
+            java.awt.Rectangle bounds = widget.getBounds();
+            if (bounds != null && bounds.contains(mouse.getX(), mouse.getY())) return true;
+        }
+        return false;
+    }
+
     OrbTarget forMenu(MenuEntry entry)
     {
         MenuAction action = entry.getType();

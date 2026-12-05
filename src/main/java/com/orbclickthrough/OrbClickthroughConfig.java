@@ -50,7 +50,7 @@ public interface OrbClickthroughConfig extends Config
 	@ConfigItem(
 			keyName = "suppressPluginTooltips",
 			name = "Suppress orb tooltips",
-			description = "Suppress native orb tooltips/highlights and supported plugin tooltips (Prayer, Run Energy, Poison, Spec Regen Timer and Quick Prayer Preview) for selected click-through orbs. Unrelated mouse tooltips remain visible.",
+			description = "Suppress native orb hover effects and tooltips from orb-associated plugin overlays while click-through is active. Unrelated mouse tooltips remain visible.",
 			section = miscSection,
 			position = 2
 	)

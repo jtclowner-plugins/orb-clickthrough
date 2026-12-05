@@ -246,6 +246,44 @@ public class GenericOrbCompatibilityTest
     }
 
     @Test
+    public void unknownOrbProducerTooltipsAreSuppressedWithoutRemovingSceneTooltips() throws Exception
+    {
+        TooltipManager tips = new TooltipManager();
+        net.runelite.client.ui.overlay.tooltip.Tooltip scene = new net.runelite.client.ui.overlay.tooltip.Tooltip("Attack Goblin");
+        Overlay source = new FutureDecoration(InterfaceID.Orbs.ORB_PRAYER)
+        {
+            @Override public Dimension render(Graphics2D graphics)
+            {
+                tips.add(new net.runelite.client.ui.overlay.tooltip.Tooltip("Unrecognized render tooltip"));
+                return super.render(graphics);
+            }
+            @Override public void onMouseOver()
+            {
+                tips.addFront(new net.runelite.client.ui.overlay.tooltip.Tooltip("Unrecognized hover tooltip"));
+            }
+        };
+        registered.add(source);
+        OrbOverlayCompatibility bridge = new OrbOverlayCompatibility(manager, tips, plugin, new OrbOverlayRenderer(client), registry);
+        when(config.suppressOrbTooltips()).thenReturn(true);
+        bridge.sync();
+        Overlay adapted = adapter();
+        tips.add(scene);
+        assertEquals(51, render(adapted));
+        adapted.onMouseOver();
+        assertEquals(List.of(scene), tips.getTooltips());
+        when(config.suppressOrbTooltips()).thenReturn(false);
+        render(adapted); adapted.onMouseOver();
+        assertEquals(3, tips.getTooltips().size());
+        when(config.suppressOrbTooltips()).thenReturn(true);
+        set(plugin, "hotkeyHeld", true);
+        tips.clear(); tips.add(scene);
+        assertEquals(255, render(adapted));
+        adapted.onMouseOver();
+        assertEquals(3, tips.getTooltips().size());
+        bridge.stop();
+    }
+
+    @Test
     public void scriptBurstsRepairInputWithoutRediscoveringEveryOrbTree()
     {
         Widget decoration = widget((160 << 16) | 553, prayer);
@@ -263,6 +301,32 @@ public class GenericOrbCompatibilityTest
         verify(prayer, never()).getNestedChildren();
         verify(decoration, never()).getStaticChildren();
         verify(decoration, never()).getNestedChildren();
+    }
+
+    @Test
+    public void replacedOrbChildrenAreReleasedInsteadOfAccumulatingAcrossUpdates()
+    {
+        Widget first = null, previous = null, current = null;
+        for (int generation = 0; generation < 100; generation++)
+        {
+            current = widget((160 << 16) | 556, prayer);
+            current.setNoClickThrough(true);
+            when(prayer.getChildren()).thenReturn(new Widget[]{current});
+            bus.post(new ClientTick());
+            assertFalse(current.getNoClickThrough());
+            if (previous != null) assertTrue("Release the replaced child's original input state", previous.getNoClickThrough());
+            if (first == null) first = current;
+            previous = current;
+        }
+        clearInvocations(first);
+        for (int script = 0; script < 100; script++)
+        {
+            bus.post(new ScriptPreFired(100));
+            bus.post(new ScriptPostFired(100));
+        }
+        verify(first, never()).getChildren();
+        verify(first, never()).getNoClickThrough();
+        assertFalse(current.getNoClickThrough());
     }
 
     @Test

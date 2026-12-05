@@ -172,6 +172,70 @@ public class InterfaceLayoutsCompatibilityTest
         assertFalse(compatibility.capturesSource("net.runelite.client.plugins.prayer.PrayerDoseOverlay"));
     }
 
+    @Test @SuppressWarnings("unchecked")
+    public void replacementPrayerTooltipIsSuppressedAfterTheInstalledRendererTakesItsSource() throws Exception
+    {
+        Widget parent = widget(InterfaceID.Orbs.ORB_PRAYER, null, 100, 70, 57, 34);
+        Widget backing = widget(InterfaceID.Orbs.PRAYER_BACKING, parent, 0, 0, 57, 34);
+        Widget button = widget(InterfaceID.Orbs.PRAYERBUTTON, parent, 0, 0, 57, 34);
+        Widget indicator = widget(InterfaceID.Orbs.PRAYER_INDICATOR, parent, 27, 4, 26, 26);
+        when(parent.getStaticChildren()).thenReturn(new Widget[]{backing, button, indicator});
+        when(config.suppressOrbTooltips()).thenReturn(true);
+        Overlay actual = liveOrbs(sprites());
+        actual.getClass().getMethod("onBeforeRender", BeforeRender.class).invoke(actual, new BeforeRender());
+
+        Class<?> prayerType = Class.forName("net.runelite.client.plugins.prayer.PrayerPlugin");
+        Object prayer = mock(prayerType);
+        Object prayerConfig = mock(Class.forName("net.runelite.client.plugins.prayer.PrayerConfig"), call ->
+            call.getMethod().getName().equals("showPrayerStatistics") ? true : CALLS_REAL_METHODS.answer(call));
+        java.lang.reflect.Constructor<?> doseConstructor = Class.forName(
+            "net.runelite.client.plugins.prayer.PrayerDoseOverlay").getDeclaredConstructors()[0];
+        doseConstructor.setAccessible(true);
+        Overlay dose = (Overlay) doseConstructor.newInstance(client, tooltips, prayer, prayerConfig);
+        set(dose, "restoreAmount", 20);
+        when(client.getRealSkillLevel(net.runelite.api.Skill.PRAYER)).thenReturn(99);
+        when(client.getBoostedSkillLevel(net.runelite.api.Skill.PRAYER)).thenReturn(10);
+
+        Class<?> timerType = installed("com.interfacelayout.layout.orbs.NativeOrbTimerCompatibility");
+        java.lang.reflect.Constructor<?> timerConstructor = timerType.getDeclaredConstructor();
+        timerConstructor.setAccessible(true);
+        Object timer = timerConstructor.newInstance();
+        java.lang.reflect.Field configField = actual.getClass().getDeclaredField("config");
+        configField.setAccessible(true);
+        set(timer, "config", configField.get(actual));
+        set(timer, "client", client);
+        java.lang.reflect.Field owned = timerType.getDeclaredField("owned");
+        owned.setAccessible(true);
+        ((Map<Overlay, Object>) owned.get(timer)).put(dose, dose.getLayer());
+        set(actual, "nativeTimerCompatibility", timer);
+        raw(actual);
+        assertFalse("The real renderer must reproduce the escaped Prayer tooltip", tooltips.getTooltips().isEmpty());
+
+        adapters.sync();
+        net.runelite.client.ui.overlay.tooltip.Tooltip scene = new net.runelite.client.ui.overlay.tooltip.Tooltip("Attack Goblin");
+        for (boolean otherOrbsSelected : new boolean[]{false, true})
+        {
+            when(config.manageHealthOrb()).thenReturn(otherOrbsSelected);
+            when(config.manageRunOrb()).thenReturn(otherOrbsSelected);
+            when(config.manageSpecialAttackOrb()).thenReturn(otherOrbsSelected);
+            tooltips.clear();
+            tooltips.add(scene);
+            raw(adapterFor(actual));
+            assertEquals(List.of(scene), tooltips.getTooltips());
+        }
+        when(config.suppressOrbTooltips()).thenReturn(false);
+        tooltips.clear(); raw(adapterFor(actual));
+        assertFalse(tooltips.getTooltips().isEmpty());
+        when(config.suppressOrbTooltips()).thenReturn(true);
+        when(config.managePrayerOrb()).thenReturn(false);
+        tooltips.clear(); raw(adapterFor(actual));
+        assertFalse("Unselected Prayer keeps its tooltip", tooltips.getTooltips().isEmpty());
+        when(config.managePrayerOrb()).thenReturn(true);
+        set(plugin, "hotkeyHeld", true);
+        tooltips.clear(); raw(adapterFor(actual));
+        assertFalse("Normal interaction keeps its tooltip", tooltips.getTooltips().isEmpty());
+    }
+
     @Test
     public void mixedSelectionKeepsOverlappingOrbOrderAndRestoresVisibilityOnFailure()
     {

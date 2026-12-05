@@ -95,6 +95,7 @@ public final class OrbPerformanceBenchmark
             plugin.onScriptPreFired(new ScriptPreFired(100));
             plugin.onScriptPostFired(new ScriptPostFired(100));
         });
+        measureWidgetRecreation();
         measureMenuPriority(registry, plugin);
         var constructor = OverlayManager.class.getDeclaredConstructors()[0];
         constructor.setAccessible(true);
@@ -159,6 +160,33 @@ public final class OrbPerformanceBenchmark
     private static void measure(String label, Runnable operation)
     {
         measure(label, operation, 1000);
+    }
+
+    private void measureWidgetRecreation() throws Exception
+    {
+        try { OrbWidgetTransformer.class.getDeclaredMethod("beginDiscovery"); }
+        catch (NoSuchMethodException olderBuild) { return; }
+        OrbWidgetTransformer tracked = new OrbWidgetTransformer(client);
+        Widget[][] children = {EMPTY};
+        Widget root = proxy(Widget.class, (method, args) -> {
+            switch (method)
+            {
+                case "getId": return OrbTarget.PRAYER.widgets[0];
+                case "getType": return WidgetType.LAYER;
+                case "getChildren": case "getDynamicChildren": return children[0];
+                case "getStaticChildren": case "getNestedChildren": return EMPTY;
+                default: return null;
+            }
+        });
+        measure("Recreated orb child + discovery + script repair", () -> {
+            children[0] = new Widget[]{new Node((160 << 16) | 556, null).widget};
+            tracked.beginDiscovery();
+            tracked.allowClickThroughTree(root);
+            tracked.endDiscovery();
+            tracked.repairClickThrough();
+        });
+        measure("Script repair after 6,000 child replacements", tracked::repairClickThrough);
+        tracked.restoreOrbWidgetsChangedByUs();
     }
 
     private OrbInputController inputController(OrbCompatibilityRegistry registry, OrbClickthroughPlugin plugin) throws Exception

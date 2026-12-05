@@ -26,7 +26,7 @@ Enable or disable click-through handling for each supported minimap orb.
 
 ### Miscellaneous
 - **Click-through transparency**: Fade selected orbs by 0-100% while click-through is active (default 50%). Normal appearance returns when clicks are restored.
-- **Suppress orb tooltips**: On by default. Suppresses native orb tooltips/highlights and supported plugin tooltips from Prayer, Run Energy, Poison, Spec Regen Timer and Quick Prayer Preview. Unrelated mouse tooltips remain visible.
+- **Suppress orb tooltips**: On by default. Suppresses native orb hover effects and tooltips from orb-associated plugins, including Interface Layouts' replacement orbs. Unrelated mouse tooltips remain visible.
 - **Fade plugin-created orb overlays**: On by default. Applies the transparency setting to supported orb visuals from Prayer, Soulreaper Axe QoL, Regeneration Meter and Poison Ring.
 
 ## Interface Layouts compatibility

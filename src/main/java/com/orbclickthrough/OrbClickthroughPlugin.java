@@ -523,13 +523,18 @@ public class OrbClickthroughPlugin extends Plugin
 	{
 		if (config.manageWorldMapOrb() && config.suppressOrbTooltips())
 			widgetTransformer.hideWidget(WORLDMAP_TOOLTIP);
-		for (OrbTarget orb : OrbTarget.values())
-			if (orb.managed(config))
-				for (Widget root : orbRegistry.roots(orb))
-				{
-					widgetTransformer.allowClickThroughTree(root);
-					if (orb == OrbTarget.COMPASS) widgetTransformer.excludeTransparencyTree(root);
-				}
+		widgetTransformer.beginDiscovery();
+		try
+		{
+			for (OrbTarget orb : OrbTarget.values())
+				if (orb.managed(config))
+					for (Widget root : orbRegistry.roots(orb))
+					{
+						widgetTransformer.allowClickThroughTree(root);
+						if (orb == OrbTarget.COMPASS) widgetTransformer.excludeTransparencyTree(root);
+					}
+		}
+		finally { widgetTransformer.endDiscovery(); }
 	}
 
 	private void syncNoClickRegions()

@@ -344,11 +344,27 @@ class OrbOverlayCompatibility
 
         @Override public void onMouseOver()
         {
-            boolean suppress = plugin.suppressPluginTooltip(orb);
-            Set<Tooltip> existing = Collections.newSetFromMap(new IdentityHashMap<>());
-            if (suppress) existing.addAll(tooltips.getTooltips());
+            boolean suppress = suppressTooltips();
+            Set<Tooltip> existing = suppress ? tooltipSnapshot() : null;
             try { original.onMouseOver(); }
             finally { if (suppress) tooltips.getTooltips().removeIf(tooltip -> !existing.contains(tooltip)); }
+        }
+
+        private boolean suppressTooltips()
+        {
+            // Combined renderers can call another plugin's tooltip producer. Use
+            // the hovered orb's policy rather than treating the renderer name as an orb.
+            for (OrbTarget target : ORBS)
+                if (binding.covers(target) && plugin.suppressPluginTooltip(target.key)
+                    && (target.key.equals(orb) || registry.isMouseOver(target))) return true;
+            return false;
+        }
+
+        private Set<Tooltip> tooltipSnapshot()
+        {
+            Set<Tooltip> existing = Collections.newSetFromMap(new IdentityHashMap<>());
+            existing.addAll(tooltips.getTooltips());
+            return existing;
         }
 
         @Override
@@ -360,7 +376,7 @@ class OrbOverlayCompatibility
             {
                 return null;
             }
-            boolean suppress = plugin.suppressPluginTooltip(orb);
+            boolean suppress = suppressTooltips();
             if (suppress && directTooltip)
             {
                 original.getBounds().setSize(0, 0);
@@ -368,11 +384,7 @@ class OrbOverlayCompatibility
             }
             syncGeometry();
             original.getBounds().setLocation(getBounds().getLocation());
-            Set<Tooltip> existing = Collections.newSetFromMap(new IdentityHashMap<>());
-            if (suppress)
-            {
-                existing.addAll(tooltips.getTooltips());
-            }
+            Set<Tooltip> existing = suppress ? tooltipSnapshot() : null;
             try
             {
                 Dimension size = "interfaceLayouts".equals(orb)
