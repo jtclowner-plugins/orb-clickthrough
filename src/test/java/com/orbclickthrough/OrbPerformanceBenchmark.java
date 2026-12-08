@@ -126,6 +126,13 @@ public final class OrbPerformanceBenchmark
             plugin.onBeforeRender(new BeforeRender());
             plugin.onAfterFrame();
         });
+        plugin.onBeforeRenderStart(new BeforeRender());
+        plugin.onBeforeRender(new BeforeRender());
+        measure("Script pre/post during drawing, 44 orb widgets", () -> {
+            plugin.onScriptPreFired(new ScriptPreFired(100));
+            plugin.onScriptPostFired(new ScriptPostFired(100));
+        });
+        plugin.onAfterFrame();
         BufferedImage sprite = new BufferedImage(34, 34, BufferedImage.TYPE_INT_ARGB);
         Graphics2D art = sprite.createGraphics();
         art.setColor(Color.BLUE);

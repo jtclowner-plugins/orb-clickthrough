@@ -83,8 +83,8 @@ public class InterfaceLayoutsCompatibilityTest
         set(adapters, "interfaceLayouts", compatibility);
         set(plugin, "overlayCompatibility", adapters);
         bus.register(plugin);
-        bus.register(ClientTick.class, plugin::onClientTickStart, 100);
-        bus.register(BeforeRender.class, plugin::onBeforeRenderStart, 100);
+        bus.register(ClientTick.class, plugin::onClientTickStart, Float.POSITIVE_INFINITY);
+        bus.register(BeforeRender.class, plugin::onBeforeRenderStart, Float.POSITIVE_INFINITY);
         bus.register(PostMenuSort.class, plugin::onPostMenuSortStart, Float.POSITIVE_INFINITY);
     }
 

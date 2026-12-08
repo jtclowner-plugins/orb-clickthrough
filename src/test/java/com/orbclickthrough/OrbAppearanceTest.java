@@ -123,7 +123,12 @@ public class OrbAppearanceTest
                 when(mockedTransformer.isMouseOverManagedOrb()).thenReturn(true);
                 OrbClickthroughPlugin plugin = new OrbClickthroughPlugin();
                 set(plugin, "client", client);
+                set(plugin, "running", true);
                 set(plugin, "orbRegistry", new OrbCompatibilityRegistry(client));
+                set(plugin, "orbInput", mock(OrbInputController.class));
+                set(plugin, "overlayCompatibility", mock(OrbOverlayCompatibility.class));
+                set(plugin, "compassAppearance", mock(CompassAppearance.class));
+                set(plugin, "interfaceLayouts", mock(InterfaceLayoutsCompatibility.class));
                 set(plugin, "config", config);
                 set(plugin, "widgetTransformer", mockedTransformer);
                 set(plugin, "hotkeyHeld", mode == OrbClickthroughActivationMode.HOLD_TO_RESTORE_CLICKS ? !active : active);

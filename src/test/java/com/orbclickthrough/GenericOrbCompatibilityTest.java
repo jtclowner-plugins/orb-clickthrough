@@ -82,8 +82,8 @@ public class GenericOrbCompatibilityTest
         set(plugin, "eventBus", bus);
         set(plugin, "drawManager", drawManager);
         bus.register(plugin);
-        bus.register(ClientTick.class, plugin::onClientTickStart, 100);
-        bus.register(BeforeRender.class, plugin::onBeforeRenderStart, 100);
+        bus.register(ClientTick.class, plugin::onClientTickStart, Float.POSITIVE_INFINITY);
+        bus.register(BeforeRender.class, plugin::onBeforeRenderStart, Float.POSITIVE_INFINITY);
         bus.register(PostMenuSort.class, plugin::onPostMenuSortStart, Float.POSITIVE_INFINITY);
         prayer = widget(InterfaceID.Orbs.ORB_PRAYER, null);
     }
@@ -289,6 +289,7 @@ public class GenericOrbCompatibilityTest
         Widget decoration = widget((160 << 16) | 553, prayer);
         when(prayer.getStaticChildren()).thenReturn(new Widget[]{decoration});
         bus.post(new ClientTick());
+        bus.post(new BeforeRender());
         clearInvocations(prayer, decoration);
         for (int i = 0; i < 500; i++)
         {
@@ -380,7 +381,7 @@ public class GenericOrbCompatibilityTest
     }
 
     @Test
-    public void scriptsBetweenFramesCannotCopyTransientFadeIntoAnimationWidgets()
+    public void scriptsDuringDrawingSeeNativeOpacityAndRestoreFadeBeforeDrawingResumes()
     {
         Widget animated = widget((160 << 16) | 552, prayer);
         when(prayer.getStaticChildren()).thenReturn(new Widget[]{animated});
@@ -390,6 +391,88 @@ public class GenericOrbCompatibilityTest
         bus.post(new ScriptPreFired(100));
         assertEquals("Game scripts must not observe our draw-only alpha", 0, animated.getOpacity());
         bus.post(new ScriptPostFired(100));
+        assertEquals("Drawing after the script must keep this frame's fade", 204, animated.getOpacity());
+    }
+
+    @Test
+    public void nestedDrawingScriptsKeepEveryFrameFadedIncludingFullyTransparentOrbs() throws Exception
+    {
+        Widget animated = widget((160 << 16) | 557, prayer);
+        when(prayer.getStaticChildren()).thenReturn(new Widget[]{animated});
+        for (int transparency : new int[]{50, 100})
+        {
+            when(config.clickThroughTransparency()).thenReturn(transparency);
+            for (int frame = 0; frame < 20; frame++)
+            {
+                bus.post(new ClientTick());
+                bus.post(new BeforeRender());
+                int faded = animated.getOpacity();
+                boolean hidden = animated.isSelfHidden();
+                assertTrue(faded > 0);
+                assertEquals(transparency == 100, hidden);
+                bus.post(new ScriptPreFired(100));
+                assertEquals(0, animated.getOpacity());
+                assertFalse(animated.isSelfHidden());
+                bus.post(new ScriptPreFired(200));
+                bus.post(new ScriptPostFired(200));
+                assertEquals("The outer script must still see the original opacity", 0, animated.getOpacity());
+                bus.post(new ScriptPostFired(100));
+                assertEquals("No unfaded frame after a script", faded, animated.getOpacity());
+                assertEquals(hidden, animated.isSelfHidden());
+                plugin.onAfterFrame();
+                assertEquals(0, animated.getOpacity());
+                assertFalse(animated.isSelfHidden());
+                bus.post(new ScriptPreFired(300));
+                bus.post(new ScriptPostFired(300));
+                assertEquals("Between-frame updates must remain unfaded", 0, animated.getOpacity());
+            }
+        }
+    }
+
+    @Test
+    public void drawingScriptUpdatesAreRetainedAndRestoringClicksStopsTheFade() throws Exception
+    {
+        Widget animated = widget((160 << 16) | 558, prayer);
+        when(prayer.getChildren()).thenReturn(new Widget[]{animated});
+        bus.post(new ClientTick());
+        bus.post(new BeforeRender());
+        bus.post(new ScriptPreFired(100));
+        animated.setOpacity(40); // A native animation changes its baseline during the script.
+        bus.post(new ScriptPostFired(100));
+        assertTrue(animated.getOpacity() > 40);
+        plugin.onAfterFrame();
+        assertEquals("Frame cleanup must retain the script's new baseline", 40, animated.getOpacity());
+
+        bus.post(new BeforeRender());
+        bus.post(new ScriptPreFired(200));
+        set(plugin, "hotkeyHeld", true);
+        bus.post(new ScriptPostFired(200));
+        assertEquals("Restoring normal clicks must not reapply the fade", 40, animated.getOpacity());
+    }
+
+    @Test
+    public void otherPluginScriptAndFrameCallbacksSeeTheOriginalOpacity()
+    {
+        Widget animated = widget((160 << 16) | 559, prayer);
+        when(prayer.getStaticChildren()).thenReturn(new Widget[]{animated});
+        bus.post(new ClientTick());
+        bus.register(BeforeRender.class, event -> {
+            assertEquals("Late frame preparation must not cache our fade", 0, animated.getOpacity());
+        }, -1000);
+        bus.post(new BeforeRender());
+        assertEquals(204, animated.getOpacity());
+        bus.register(ScriptPreFired.class, event -> {
+            assertEquals("Early script observers must see the original state", 0, animated.getOpacity());
+        }, 1000);
+        bus.register(ScriptPostFired.class, event -> {
+            assertEquals("Late script observers must still see the original state", 0, animated.getOpacity());
+            animated.setOpacity(40);
+        }, -1000);
+        bus.post(new ScriptPreFired(100));
+        bus.post(new ScriptPostFired(100));
+        assertTrue(animated.getOpacity() > 40);
+        plugin.onAfterFrame();
+        assertEquals(40, animated.getOpacity());
     }
 
     @Test

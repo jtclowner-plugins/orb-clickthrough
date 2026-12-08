@@ -111,6 +111,7 @@ public class OrbClickthroughPlugin extends Plugin
 	private int noClickRegionsSyncedForMapNoClick0 = NO_ACTIVE_MAP_NOCLICK_0;
 	private boolean orbWidgetsApplied;
 	private int scriptDepth;
+	private boolean drawingFrame;
 
 	@Override
 	protected void startUp()
@@ -120,8 +121,9 @@ public class OrbClickthroughPlugin extends Plugin
 		hotkeyHeld = false;
 		toggleActive = false;
 		scriptDepth = 0;
-		beforeTick = eventBus.register(ClientTick.class, this::onClientTickStart, 100);
-		beforeRender = eventBus.register(BeforeRender.class, this::onBeforeRenderStart, 100);
+		drawingFrame = false;
+		beforeTick = eventBus.register(ClientTick.class, this::onClientTickStart, Float.POSITIVE_INFINITY);
+		beforeRender = eventBus.register(BeforeRender.class, this::onBeforeRenderStart, Float.POSITIVE_INFINITY);
 		beforeMenuSort = eventBus.register(PostMenuSort.class, this::onPostMenuSortStart, Float.POSITIVE_INFINITY);
 		beforeMenuEntry = eventBus.register(MenuEntryAdded.class, this::onMenuEntryAddedStart, Float.POSITIVE_INFINITY);
 		afterMenuEntry = eventBus.register(MenuEntryAdded.class, this::onMenuEntryAddedEnd, Float.NEGATIVE_INFINITY);
@@ -175,6 +177,7 @@ public class OrbClickthroughPlugin extends Plugin
 	{
 		final long stoppedGeneration = ++lifecycleGeneration;
 		running = false;
+		drawingFrame = false;
 		eventBus.unregister(beforeTick);
 		eventBus.unregister(beforeRender);
 		eventBus.unregister(beforeMenuSort);
@@ -214,6 +217,7 @@ public class OrbClickthroughPlugin extends Plugin
 	{
 		if (event.getGameState() != GameState.LOGGED_IN)
 		{
+			drawingFrame = false;
 			orbInput.clear();
 			scriptDepth = 0;
 			widgetTransformer.restoreEverythingChangedByUs();
@@ -279,6 +283,7 @@ public class OrbClickthroughPlugin extends Plugin
 	{
 		if (running)
 		{
+			drawingFrame = false;
 			orbInput.abort();
 			interfaceLayouts.sync();
 		}
@@ -300,6 +305,7 @@ public class OrbClickthroughPlugin extends Plugin
 	public void onPostClientTick(PostClientTick event)
 	{
 		if (!running) return;
+		drawingFrame = false;
 		orbInput.abort();
         repairState();
 	}
@@ -310,7 +316,7 @@ public class OrbClickthroughPlugin extends Plugin
 		if (running) overlayCompatibility.forwardMenu(event, eventBus);
 	}
 
-	@Subscribe(priority = 100)
+	@Subscribe(priority = Float.POSITIVE_INFINITY)
 	public void onScriptPreFired(ScriptPreFired event)
 	{
 		if (!running) return;
@@ -319,7 +325,7 @@ public class OrbClickthroughPlugin extends Plugin
 		widgetTransformer.restoreHoverEffects();
 	}
 
-	@Subscribe(priority = -100)
+	@Subscribe(priority = Float.NEGATIVE_INFINITY)
 	public void onScriptPostFired(ScriptPostFired event)
 	{
 		if (!running) return;
@@ -327,12 +333,16 @@ public class OrbClickthroughPlugin extends Plugin
 		if (scriptDepth == 0)
 		{
             repairState();
+			// Scripts see the untinted widgets, but native drawing can resume in
+			// this same frame. Restore its appearance after the outer script ends.
+			applyFrameAppearance();
 		}
 	}
 
 	void onBeforeRenderStart(BeforeRender event)
 	{
 		if (!running) return;
+		drawingFrame = false;
 		scriptDepth = 0;
 		orbInput.abort();
 		// Render frames can outnumber client ticks. Never let another renderer
@@ -345,16 +355,21 @@ public class OrbClickthroughPlugin extends Plugin
 		if (interfaceLayouts.isPresent()) overlayCompatibility.releaseInterfaceLayoutsSources();
 	}
 
-	@Subscribe(priority = -100)
+	@Subscribe(priority = Float.NEGATIVE_INFINITY)
 	public void onBeforeRender(BeforeRender event)
 	{
-		if (running)
-		{
-			syncState();
-			overlayCompatibility.sync();
-			compassAppearance.beginFrame();
-		}
-		if (client.getGameState() == GameState.LOGGED_IN && shouldApplyNow())
+		if (!running) return;
+		syncState();
+		overlayCompatibility.sync();
+		compassAppearance.beginFrame();
+		drawingFrame = true;
+		applyFrameAppearance();
+	}
+
+	private void applyFrameAppearance()
+	{
+		if (drawingFrame && running && scriptDepth == 0
+			&& client.getGameState() == GameState.LOGGED_IN && shouldApplyNow())
 		{
 			if (config.suppressOrbTooltips())
 			{
@@ -367,6 +382,7 @@ public class OrbClickthroughPlugin extends Plugin
 	void onAfterFrame()
 	{
 		if (!running) return;
+		drawingFrame = false;
 		widgetTransformer.restoreTransparency();
 		widgetTransformer.restoreHoverEffects();
 		// Native menu assembly is before ClientTick. These properties must already
